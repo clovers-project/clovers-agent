@@ -26,8 +26,8 @@ class OpenAIAPI:
             messages.append({"role": "system", "content": system_prompt})
         return {"model": self.model, "messages": messages, **self.extra_body}  # type: ignore 这里允许额外请求体
 
-    async def call_api(self, payload: Payload, usage_counter: dict) -> AssistantMessage:
-        response = await retry_request(self.async_client.post, self.url, headers=self.headers, json=payload)
+    async def call_api(self, payload: Payload, usage_counter: dict, /, **kwargs) -> AssistantMessage:
+        response = await retry_request(self.async_client.post, self.url, headers=self.headers, json=payload, **kwargs)
         data = response.raise_for_status().json()
         deep_add(usage_counter, {payload["model"]: data.get("usage")})
         message = data["choices"][0]["message"]
@@ -71,11 +71,11 @@ class HybridOpenAIAPI(OpenAIAPI):
         self.vision = OpenAIAPI(async_client, config.vision)
 
     @override
-    async def call_api(self, payload: Payload, usage_counter: dict) -> AssistantMessage:
+    async def call_api(self, payload: Payload, usage_counter: dict, /, **kwargs) -> AssistantMessage:
         message = next((x for x in reversed(payload["messages"]) if x["role"] == "user"))
         # 最后一条 UserMessage 是 current_input
         if isinstance(content := message["content"], str):
-            return await super().call_api(payload, usage_counter)
+            return await super().call_api(payload, usage_counter, **kwargs)
         texts = []
         images = []
         for seg in content:
@@ -84,18 +84,23 @@ class HybridOpenAIAPI(OpenAIAPI):
                     texts.append(seg)
                 case "image_url":
                     images.append(seg)
-        if images and (desc := await self.call_vision(images, usage_counter)):
+        if images and (
+            desc := await self.call_vision(
+                images,
+                usage_counter,
+            )
+        ):
             content.clear()
             content.extend([{"type": "text", "text": VISION_TAG.format(desc)}])
             content.extend(texts)
-        result = await super().call_api(payload, usage_counter)
+        result = await super().call_api(payload, usage_counter, **kwargs)
         return result
 
-    async def call_vision(self, content: MultimodalContent, usage_counter: dict):
+    async def call_vision(self, content: MultimodalContent, usage_counter: dict, /, **kwargs):
         try:
             payload = self.vision.build_payload(VISION_PROMPT)
             payload["messages"].append({"role": "user", "content": content})
-            resp = await self.vision.call_api(payload, usage_counter)
+            resp = await self.vision.call_api(payload, usage_counter, **kwargs)
             return resp["content"].strip()
         except Exception:
             logger.exception("call_vision failed")

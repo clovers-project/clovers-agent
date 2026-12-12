@@ -112,8 +112,8 @@ class Turn:
         """创建一个子会话"""
         return Turn(self.session_id, self.usage_counter, self.extra)
 
-    def call_api(self):
-        return self.api.call_api(self.payload, self.usage_counter)
+    def call_api(self, /, **kwargs):
+        return self.api.call_api(self.payload, self.usage_counter, **kwargs)
 
     @property
     def system_message(self) -> SystemMessage | None:
