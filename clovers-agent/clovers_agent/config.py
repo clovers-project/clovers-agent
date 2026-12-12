@@ -275,7 +275,7 @@ class Config(BaseConfig):
     """常量"""
     check: CheckConfig = CheckConfig()
     """插件本体检查规则"""
-    httpx_timeout: int = 120
+    httpx_timeout: int = 180
     """httpx 超时时间"""
 
 
