@@ -638,6 +638,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             turn.payload["messages"].append(b)
         turn.input_text(message)
         turn.unit_prompts.append(self.followup_decision_prompt)
+        turn.activate()
         return assistant_content(await turn.call_api()).upper().startswith("YES")
 
     async def _decision_chime_in(self, session: Session, message: str):
@@ -654,6 +655,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         turn.create_payload(self.api("ambient_decision"), self.base_input_prompt)
         turn.input_text(message)
         turn.unit_prompts.append(self.chime_in_decision_prompt)
+        turn.activate()
         return assistant_content(await turn.call_api()).upper().startswith("YES")
 
     async def _handle_ambient(self, session: Session, event: Event, timestamp: float):
