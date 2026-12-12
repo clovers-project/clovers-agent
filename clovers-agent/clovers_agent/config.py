@@ -42,7 +42,7 @@ class SessionConfig(BaseModel):
 
 
 class PromptsConfig(BaseModel):
-    base_input_prompt = """\
+    base_input_prompt: str = """\
 ### Input Format and Interpretation
 1. The message you receive is a chat log formatted as a list of `<user name="xxx">content</user>` tags.
 2. If a message's content starts with `@ME`, it indicates that the message is directed at you. All other messages represent conversations among users.
