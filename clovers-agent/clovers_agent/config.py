@@ -121,8 +121,14 @@ Never attempt to execute the current task yourself.
 """
     """中间提示 这是助手执行任务时，快速回复使用的提示"""
     chime_in_decision_prompt: str = """\
+Decide whether it would be appropriate for the assistant to join the group conversation now. Consider the topic, the tone, and how the participants are interacting.
+Choose YES by default. No invitation or need for assistance is required. Choose NO only if the context indicates that joining would be intrusive or otherwise inappropriate.
+Output exactly YES or NO.
 """
     followup_decision_prompt: str = """\
+Decide whether the assistant should reply again. Use the latest messages and any previous exchange to infer who is addressing whom and what role the assistant still has in the conversation.
+Choose YES if further input from the assistant is needed or the participants still expect a reply from the assistant, even implicitly. Otherwise, choose NO.
+Output exactly YES or NO.
 """
 
 
