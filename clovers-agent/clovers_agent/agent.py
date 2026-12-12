@@ -596,7 +596,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                             session.input_image(unit["images"])
                     session.input_text("\n</quote>")
                 if image_list := event.image_list:
-                    images = await asyncio.gather(*(map(self._api.download_url, image_list)))
+                    images = await asyncio.gather(*(map(self.api("").download_url, image_list)))
                     session.input_image(image for image in images if image)
                 try:
                     await self._activate_intro(intro, session, event)
@@ -641,6 +641,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             if "extra_context" in event.properties:
                 session.unit_prompts.extend(event.extra_context)
             turn.input_text(content)
+            if image_list := event.image_list:
+                images = await asyncio.gather(*(map(self.api("").download_url, image_list)))
+                turn.input_image(image for image in images if image)
             turn.activate()
             try:
                 message = await turn.call_api()
