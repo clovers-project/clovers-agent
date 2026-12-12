@@ -631,7 +631,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             bool: 是否允许执行续问。
         """
         turn = session.create_turn()
-        turn.create_payload(self.api("decision"), self.base_input_prompt)
+        turn.create_payload(self.api("ambient_decision"), self.base_input_prompt)
         if session.recorder:
             a, b, _ = session.recorder[-1]
             turn.payload["messages"].append(a)
@@ -651,7 +651,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             bool: 是否允许执行插话。
         """
         turn = session.create_turn()
-        turn.create_payload(self.api("decision"), self.base_input_prompt)
+        turn.create_payload(self.api("ambient_decision"), self.base_input_prompt)
         turn.input_text(message)
         turn.unit_prompts.append(self.chime_in_decision_prompt)
         return assistant_content(await turn.call_api()).upper() == "YES"

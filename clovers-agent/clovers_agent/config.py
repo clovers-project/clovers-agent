@@ -122,7 +122,6 @@ Never attempt to execute the current task yourself.
     """中间提示 这是助手执行任务时，快速回复使用的提示"""
     chime_in_decision_prompt: str = """\
 """
-    """主动参与聊天决策"""
     followup_decision_prompt: str = """\
 """
 
