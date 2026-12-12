@@ -1,6 +1,6 @@
 # clovers-agent
 
-Clovers 异步 Agent 核心插件，负责消息准入、会话、路由、模型请求、工具循环、Skill 加载和记忆压缩。当前源码版本 `0.3.9`。
+Clovers 异步 Agent 核心插件，负责消息准入、会话、路由、模型请求、工具循环、Skill 加载和记忆压缩。当前源码版本 `0.3.10`。
 
 安装与宿主接入见 [仓库首页](../README.md)。本包导出 `PLUGIN`、`AGENT`、`CloversAgent`、`AgentTools`、`Turn`、`Event`、`cast_invoker`。
 
@@ -21,8 +21,9 @@ Clovers 异步 Agent 核心插件，负责消息准入、会话、路由、模�
 | `sentence_model`       | `BAAI/bge-small-zh-v1.5`                   | 话题检测使用的句向量模型                      |
 | `sentence_model_cache` | `./data/CloversAgent/sentence_model_cache` | 句向量缓存，修改 `path` 不会连带修改它        |
 | `max_call_depth`       | `40`                                       | 一条调用链最多请求模型的次数，不是工具总数    |
-| `chime_in_cooldown`    | `3600`                                     | 主动插话冷却秒数                              |
-| `httpx_timeout`        | `300`                                      | 共享 HTTP 客户端默认超时秒数，部分请求会覆盖  |
+| `followup_cooldown`    | `60`                                       | 续聊窗口，距上次会话活动不足此秒数时判断续聊  |
+| `chime_in_cooldown`    | `3600`                                     | 插话冷却，距上次会话活动超过此秒数时判断插话  |
+| `httpx_timeout`        | `180`                                      | 共享 HTTP 客户端默认超时秒数，部分请求会覆盖  |
 | `session`              | 见下表                                     | 记忆与短期窗口配置                            |
 | `prompts`              | 见下文                                     | 默认提示词                                    |
 | `constant`             | 见源码                                     | 标签、内置工具名称、描述与脚本限制等常量      |
@@ -49,14 +50,15 @@ Clovers 异步 Agent 核心插件，负责消息准入、会话、路由、模�
 
 可选 `vision` 使用相同四个字段，指向独立视觉模型，不支持继续嵌套 `vision`。有此配置时先将图片转写为文字，再交给主模型。
 
-| `apis` 键  | 实际用途                                                                       |
-| ---------- | ------------------------------------------------------------------------------ |
-| `router`   | 选择场景入口                                                                   |
-| `on_chat`  | 内置普通聊天                                                                   |
-| `chime_in` | 主动插话                                                                       |
-| `summary`  | 历史摘要                                                                       |
-| `on_task`  | 官方工具集工作区场景；路由入口名实际为 `on_workspace`                          |
-| 自定义键   | intro 实现通过 `agent.api(key)` 选择；纯 Markdown intro 默认使用自身归一化名称 |
+| `apis` 键          | 实际用途                                                                       |
+| ------------------ | ------------------------------------------------------------------------------ |
+| `router`           | 选择场景入口                                                                   |
+| `on_chat`          | 内置普通聊天                                                                   |
+| `ambient_decision` | 判断是否续聊或主动插话，输出 `YES` 或 `NO`                                     |
+| `ambient`          | 决策通过后生成续聊或插话回复                                                   |
+| `summary`          | 历史摘要                                                                       |
+| `on_task`          | 官方工具集工作区场景，路由入口名为 `on_workspace`                              |
+| 自定义键           | intro 实现通过 `agent.api(key)` 选择，纯 Markdown intro 默认使用自身归一化名称 |
 
 旁路使用当前主任务的 API，子代理默认继承创建它的轮次 API。配置一个键不会自动创建对应场景。
 
@@ -87,16 +89,22 @@ Clovers 异步 Agent 核心插件，负责消息准入、会话、路由、模�
 
 `reload_prompts()` 优先读取 `{path}/prompts/` 下的非空文件，缺失或为空时使用 `prompts` 对应配置：
 
-| 文件          | 回退字段          | 用途                                         |
-| ------------- | ----------------- | -------------------------------------------- |
-| `BASE.md`     | `base_prompt`     | 消息标签等基础约定                           |
-| `STYLE.md`    | `style_prompt`    | 人设与风格                                   |
-| `CHAT.md`     | `chat_prompt`     | 聊天回复规则                                 |
-| `ROUTER.md`   | `router_prompt`   | 场景路由                                     |
-| `ASIDE.md`    | `aside_prompt`    | 旁路处理，保留用于任务输出的 `{}` 格式占位符 |
-| `CHIME_IN.md` | `chime_in_prompt` | 主动插话                                     |
+| 文件                   | 回退字段                   | 用途                                         |
+| ---------------------- | -------------------------- | -------------------------------------------- |
+| `BASE_INPUT.md`        | `base_input_prompt`        | 输入标签与消息解读规则                       |
+| `BASE_OUTPUT.md`       | `base_output_prompt`       | 回复格式与输出规则                           |
+| `STYLE.md`             | `style_prompt`             | 人设与风格                                   |
+| `CHAT.md`              | `chat_prompt`              | 聊天回复规则                                 |
+| `ROUTER.md`            | `router_prompt`            | 场景路由                                     |
+| `ASIDE.md`             | `aside_prompt`             | 旁路处理，保留用于任务输出的 `{}` 格式占位符 |
+| `FOLLOWUP_DECISION.md` | `followup_decision_prompt` | 判断是否继续回应                             |
+| `CHIME_IN_DECISION.md` | `chime_in_decision_prompt` | 判断是否适合主动加入讨论                     |
 
-普通聊天系统提示由 STYLE、BASE、CHAT 依次组合；任务场景通常使用 STYLE + BASE。覆盖文件不会自动创建。修改后重启或在宿主代码中调用 `AGENT.reload_prompts()`，没有内置聊天命令。
+普通聊天、续聊和插话生成回复时，系统提示按 `STYLE`、`BASE_INPUT`、`BASE_OUTPUT`、`CHAT` 的顺序组合。任务场景通常使用前三项。续聊和插话决策只用 `BASE_INPUT` 作为系统提示，并在当前输入中附加对应的决策提示词。
+
+从旧版升级时，将 `BASE.md` 的输入与输出规则拆到两个基础文件中。原先用 `apis.chime_in` 指定的回复模型改配到 `apis.ambient`。如需定制插话判断，使用 `CHIME_IN_DECISION.md`。当前版本不再读取 `CHIME_IN.md`。
+
+覆盖文件不会自动创建。修改文件后重启或在宿主代码中调用 `AGENT.reload_prompts()`，没有内置聊天命令。
 
 ## 消息与调用链
 
@@ -106,9 +114,13 @@ flowchart TD
     B -- 否 --> Z[忽略]
     B -- 是 --> C[定位会话并记录短期消息]
     C --> D{定向消息或 extra_context}
-    D -- 否 --> E{空闲且满足插话条件}
-    E -- 否 --> Z
-    E -- 是 --> F[主动插话]
+    D -- 否 --> E{无提及且会话空闲且符合时间条件}
+    E -- 否 --> M[仅保留短期记录]
+    E -- 是 --> F{ambient_decision 判断续聊或插话}
+    F -- 否 --> M
+    F -- 是 --> N[ambient 生成回复]
+    N -- 回复非空 --> L
+    N -- 回复为空 --> M
     D -- 是 --> G{主任务运行中}
     G -- 是 --> H[旁路回复或注入提示]
     G -- 否 --> I[摘要检查与场景路由]
@@ -119,9 +131,21 @@ flowchart TD
 
 群会话 ID 为 `group_id`，私聊为 `private-<user_id>`。输入按昵称包装为 `<user name="...">`，定向消息加 `@ME`。适配器提供的 `flat_context` 用于引用消息；可选事件属性 `extra_context` 提供额外上下文。
 
-普通群聊先存入短期窗口，带其他 @、未过冷却或会话忙碌时不请求插话。条件满足后直接请求 `chime_in` 模型，没有额外的“是否插话”分类步骤。携带 `extra_context` 的事件会走正式处理路径。
-
 每个 Session 有 `execute_lock`、`aside_lock`。主任务运行时，新定向消息通常走旁路，旁路可以回复或调用 `inject_prompt` 补充主任务，不会把每条消息都排队为新的正式任务。旁路忙碌或主轮次已空闲时，该分支可能仅保留短期记录。
+
+### 续聊与主动插话
+
+定向消息和带有 `extra_context` 的事件走正式处理路径。其他消息先进入短期窗口。若 `event.at` 非空，或主任务、旁路任一忙碌，本次只记录消息。否则，按当前消息时间与 `session.last_active_time` 的间隔 `t` 依次判断。
+
+| 默认时间间隔 | 处理方式 | 默认决策规则 |
+| ------------ | -------- | ------------ |
+| `t < 60` 秒 | 续聊 | 结合短期消息和最近一轮已完成的对话，判断是否仍需要或期待助手回应。话题是否延续不能单独决定结果。 |
+| `60 ≤ t ≤ 3600` 秒 | 仅记录 | 不请求决策或回复模型。 |
+| `t > 3600` 秒 | 主动插话 | 根据短期消息判断加入讨论是否合适。默认允许加入，只有语境表明会造成打扰或不合适时才拒绝。 |
+
+续聊和插话共用 `ambient_decision`。自定义决策提示词应要求模型只输出 `YES` 或 `NO`。程序去除首尾空白后，忽略大小写检查结果是否以 `YES` 开头。通过后才调用 `ambient`，结合会话历史、短期消息和当前事件的图片生成回复。
+
+正式轮次开始执行时，会话将本轮输入时间记为 `last_active_time`。续聊或插话生成非空回复后，助手发送回复、记录该轮对话，并用触发消息的时间更新 `last_active_time`。仅记录消息或决策未通过时，计时起点保持不变。
 
 ### 路由、工具与发送
 
@@ -176,6 +200,7 @@ flowchart TD
 | 现象                 | 优先核对                                                      |
 | -------------------- | ------------------------------------------------------------- |
 | 不回复               | 模型必填配置、准入、群号字符串类型、事件 `to_me`              |
+| 不续聊或不插话       | 核对 `event.at`、会话是否忙碌、时间窗口和 `ambient_decision` 的返回值 |
 | 启动停留在模型加载   | 句向量模型路径、网络与缓存                                    |
 | 已安装工具集但没工具 | 核心 `plugins` 是否加入 `clovers_agent_toolkit`               |
 | 分类不可见           | 是否声明分类描述、加载插件并调用 `sync_menu()`                |
