@@ -105,6 +105,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         # 聊天配置
         self.max_call_depth = CONFIG.max_call_depth
         self.chime_in_cooldown = CONFIG.chime_in_cooldown
+        self.followup_cooldown = CONFIG.followup_cooldown
         # 技能初始化
         self._category_schema: BaseJSONSchemaType = {"type": "string"}
         self.register(ON_CHAT, ON_CHAT_DESC)(on_chat)
@@ -122,14 +123,17 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
     def reload_prompts(self):
         """重新加载提示词"""
         # Prompts
-        self.base_prompt = read_file(self.prompts_dir / "BASE.md") or PROMPTS.base_prompt
+        self.base_input_prompt = read_file(self.prompts_dir / "BASE_INPUT.md") or PROMPTS.base_input_prompt
+        self.base_output_prompt = read_file(self.prompts_dir / "BASE_OUTPUT.md") or PROMPTS.base_output_prompt
+        self.base_prompt = self.base_input_prompt + "\n" + self.base_output_prompt
         style_prompt = read_file(self.prompts_dir / "STYLE.md") or PROMPTS.style_prompt
         self.style_prompt = "\n".join(x for x in (style_prompt, self.base_prompt) if x)
         chat_prompt = read_file(self.prompts_dir / "CHAT.md") or PROMPTS.chat_prompt
         self.chat_prompt = "\n".join(x for x in (style_prompt, self.base_prompt, chat_prompt) if x)
-        self.chime_in_prompt = read_file(self.prompts_dir / "CHIME_IN.md") or PROMPTS.chime_in_prompt
         self.router_prompt = read_file(self.prompts_dir / "ROUTER.md") or PROMPTS.router_prompt
         self.aside_prompt = read_file(self.prompts_dir / "ASIDE.md") or PROMPTS.aside_prompt
+        self.chime_in_decision_prompt = read_file(self.prompts_dir / "CHIME_IN_DECISION.md") or PROMPTS.chime_in_decision_prompt
+        self.followup_decision_prompt = read_file(self.prompts_dir / "FOLLOWUP_DECISION.md") or PROMPTS.followup_decision_prompt
 
     async def startup(self):
         """执行 Agent 的启动初始化。"""
@@ -450,7 +454,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         if len(self.intro_manifest) < 2:
             return await on_chat(self, session, event)
         turn = session.create_turn()
-        turn.create_payload(self.api("router"), self.base_prompt)
+        turn.create_payload(self.api("router"), self.base_input_prompt)
         turn.unit_prompts.append(self.router_prompt)
         turn.payload["messages"].extend(iter_recoder(session.router_recorder))
         turn.input_text(content)
@@ -517,7 +521,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             event (Event): 当前事件。
         """
         turn = session.create_turn()
-        turn.create_payload(self.api("summary"), self.base_prompt)
+        turn.create_payload(self.api("summary"), self.base_input_prompt)
         turn.payload["messages"].extend(session.messages)
         turn.payload["tools"] = [COMPACT_CONTEXT_INFO]
         turn.unit_prompts.append(TOOLCALL_PROMPT.format(COMPACT_CONTEXT))
@@ -562,7 +566,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             session.record_turn(current_input, reply)
         return reply
 
-    async def _handle_prompt(self, session: Session, event: Event, message: str, timestamp: float):
+    async def _handle_mention(self, session: Session, event: Event, message: str, timestamp: float):
         """处理会话中的输入事件。
 
         Args:
@@ -616,8 +620,44 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             if reply := e.data:
                 self.send(reply, event)
 
-    async def _handle_chime_in(self, session: Session, event: Event, timestamp: float):
-        """执行主动插话回复。
+    async def _decision_followup(self, session: Session, message: str):
+        """执行续问决策。
+
+        Args:
+            session (Session): 当前会话。
+            message (str): 当前上下文。
+
+        Returns:
+            bool: 是否允许执行续问。
+        """
+        turn = session.create_turn()
+        turn.create_payload(self.api("decision"), self.base_input_prompt)
+        if session.recorder:
+            a, b, _ = session.recorder[-1]
+            turn.payload["messages"].append(a)
+            turn.payload["messages"].append(b)
+        turn.input_text(message)
+        turn.unit_prompts.append(self.followup_decision_prompt)
+        return assistant_content(await turn.call_api()).upper() == "YES"
+
+    async def _decision_chime_in(self, session: Session, message: str):
+        """执行插话决策。
+
+        Args:
+            session (Session): 当前会话。
+            message (str): 当前上下文。
+
+        Returns:
+            bool: 是否允许执行插话。
+        """
+        turn = session.create_turn()
+        turn.create_payload(self.api("decision"), self.base_input_prompt)
+        turn.input_text(message)
+        turn.unit_prompts.append(self.chime_in_decision_prompt)
+        return assistant_content(await turn.call_api()).upper() == "YES"
+
+    async def _handle_ambient(self, session: Session, event: Event, timestamp: float):
+        """执行非 at 回复。
 
         使用插话专用的 API 配置和提示词，根据当前会话历史及输入内容生成回复。
 
@@ -628,18 +668,24 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         Returns:
             str | None: 回复文本
         """
-        if event.at or (timestamp - session.last_active_time) < self.chime_in_cooldown:
+        if event.at:
             return
         if session.execute_lock.locked() or session.aside_lock.locked():
             return
+        t = timestamp - session.last_active_time
+        if t < self.followup_cooldown:
+            decision = self._decision_followup
+        elif t > self.chime_in_cooldown:
+            decision = self._decision_chime_in
+        else:
+            return
         async with session.execute_lock, session.aside_lock:
             content = session.prompt_text
+            if not await decision(session, content):
+                return
             turn = session.create_turn()
-            turn.create_payload(self.api("chime_in"), self.chat_prompt)
+            turn.create_payload(self.api("ambient"), self.chat_prompt)
             turn.payload["messages"].extend(session.messages)
-            turn.unit_prompts.append(self.chime_in_prompt)
-            if "extra_context" in event.properties:
-                session.unit_prompts.extend(event.extra_context)
             turn.input_text(content)
             if image_list := event.image_list:
                 images = await asyncio.gather(*(map(self.api("").download_url, image_list)))
@@ -648,13 +694,13 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             try:
                 message = await turn.call_api()
                 reply = assistant_content(message)
-                logger.info("[%s][CHIME IN]", self.name)
+                logger.info("[%s][AMBIENT]", self.name)
                 if reply:
                     self.send(reply, event)
                     session.last_active_time = timestamp
                     session.record_turn(content, reply)
             except Exception as e:
-                logger.warning("[%s][CHIME IN] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
+                logger.warning("[%s][AMBIENT] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
 
     async def _run_wakeup(self, session: Session, event: Event, action_time: float):
         """执行唤醒
@@ -731,9 +777,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         timestamp = time.time()
         session.record_history(event.nickname, message, timestamp)
         if event.to_me or "extra_context" in event.properties:
-            await self._handle_prompt(session, event, message, timestamp)
+            await self._handle_mention(session, event, message, timestamp)
         else:
-            await self._handle_chime_in(session, event, timestamp)
+            await self._handle_ambient(session, event, timestamp)
         self.update_usage(session.usage_counter)
 
 
