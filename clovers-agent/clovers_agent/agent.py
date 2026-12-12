@@ -471,34 +471,6 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             logger.warning("[%s][ROUTER] session %s failed: %s: %s", self.name, session.session_id, type(e).__name__, e)
         return intro
 
-    async def _call_chime_in(self, session: Session, event: Event, content: str):
-        """执行主动插话回复。
-
-        使用插话专用的 API 配置和提示词，根据当前会话历史及输入内容生成回复。
-
-        Args:
-            session (Session): 当前会话。
-            content (str): 用于生成插话回复的输入内容。
-
-        Returns:
-            str | None: 回复文本
-        """
-        turn = session.create_turn()
-        turn.create_payload(self.api("chime_in"), self.chat_prompt)
-        turn.payload["messages"].extend(session.messages)
-        turn.unit_prompts.append(self.chime_in_prompt)
-        if "extra_context" in event.properties:
-            session.unit_prompts.extend(event.extra_context)
-        turn.input_text(content)
-        turn.activate()
-        try:
-            message = await turn.call_api()
-            reply = assistant_content(message)
-            logger.info("[%s][CHIME IN]", self.name)
-            return reply
-        except Exception as e:
-            logger.warning("[%s][CHIME IN] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
-
     async def _call_aside(self, session: Session, event: Event, content: str, current_output: str | None):
         """处理主任务执行期间的旁路交互。
 
@@ -590,6 +562,97 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             session.record_turn(current_input, reply)
         return reply
 
+    async def _handle_prompt(self, session: Session, event: Event, message: str, timestamp: float):
+        """处理会话中的输入事件。
+
+        Args:
+            session (Session): 当前会话。
+            event (Event): 当前事件。
+        """
+        try:
+            if session.execute_lock.locked():
+                if session.aside_lock.locked() or session.idle_event.is_set():
+                    return
+                async with session.aside_lock:
+                    aside_reply = await self._call_aside(session, event, session.prompt_text, session.current_output)
+                    if aside_reply:
+                        self.send(aside_reply, event)
+                        session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
+                return
+            async with session.execute_lock:
+                compact_task = None
+                prompt_text = session.prompt_text
+                if session.should_summarize(message, timestamp):
+                    compact_task = asyncio.create_task(self._compact_context(session, event))
+                intro = await self._route(prompt_text, session, event)
+                session.extend_tools(self.select_tools(INTRINSIC_CATEGORY))
+                session.extend_tools(self.select_tools(intro))
+                if (call := event.call("flat_context")) and (flat_context := await call):
+                    session.input_text("<quote>\n")
+                    for unit in flat_context:
+                        if unit["text"]:
+                            session.input_text(f'{unit["nickname"]}:{unit["text"]}')
+                        if unit["images"]:
+                            session.input_image(unit["images"])
+                    session.input_text("\n</quote>")
+                if image_list := event.image_list:
+                    images = await asyncio.gather(*(map(self._api.download_url, image_list)))
+                    session.input_image(image for image in images if image)
+                try:
+                    await self._activate_intro(intro, session, event)
+                except Exception as e:
+                    logger.warning(
+                        "[%s][INTRO HOOK][%s] session %s failed: %s: %s", self.name, intro, session.session_id, type(e).__name__, e
+                    )
+                if "extra_context" in event.properties:
+                    session.unit_prompts.extend(event.extra_context)
+                session.unit_prompts.append(f"Now:{self.today} {datetime.fromtimestamp(timestamp).strftime("%I:%M %p")}")
+                if compact_task:
+                    await compact_task
+                session.input_text(session.prompt_text)
+                session.extend_messages()
+                await self._execute_session(session, event, timestamp)
+        except SessionComplete as e:
+            if reply := e.data:
+                self.send(reply, event)
+
+    async def _handle_chime_in(self, session: Session, event: Event, timestamp: float):
+        """执行主动插话回复。
+
+        使用插话专用的 API 配置和提示词，根据当前会话历史及输入内容生成回复。
+
+        Args:
+            session (Session): 当前会话。
+            content (str): 用于生成插话回复的输入内容。
+
+        Returns:
+            str | None: 回复文本
+        """
+        if event.at or (timestamp - session.last_active_time) < self.chime_in_cooldown:
+            return
+        if session.execute_lock.locked() or session.aside_lock.locked():
+            return
+        async with session.execute_lock, session.aside_lock:
+            content = session.prompt_text
+            turn = session.create_turn()
+            turn.create_payload(self.api("chime_in"), self.chat_prompt)
+            turn.payload["messages"].extend(session.messages)
+            turn.unit_prompts.append(self.chime_in_prompt)
+            if "extra_context" in event.properties:
+                session.unit_prompts.extend(event.extra_context)
+            turn.input_text(content)
+            turn.activate()
+            try:
+                message = await turn.call_api()
+                reply = assistant_content(message)
+                logger.info("[%s][CHIME IN]", self.name)
+                if reply:
+                    self.send(reply, event)
+                    session.last_active_time = timestamp
+                    session.record_turn(content, reply)
+            except Exception as e:
+                logger.warning("[%s][CHIME IN] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
+
     async def _run_wakeup(self, session: Session, event: Event, action_time: float):
         """执行唤醒
 
@@ -626,80 +689,6 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 self.send(reply, event)
         self.update_usage(session.usage_counter)
 
-    async def _handle_input(self, session: Session, event: Event):
-        """处理会话中的输入事件。
-
-        Args:
-            session (Session): 当前会话。
-            event (Event): 当前事件。
-        """
-        timestamp = time.time()
-        now = datetime.fromtimestamp(timestamp)
-        if "nicknames" not in session.extra:
-            session.extra["nicknames"] = {}
-        nicknames = cast(dict[str, str], session.extra["nicknames"])
-        nicknames[event.user_id] = event.nickname
-        mention_prefix = "".join(f"@{nicknames.get(user_id, user_id)} " for user_id in event.at) if event.at else ""
-        if event.to_me:
-            message = f"@ME {mention_prefix}{event.message}"
-        elif "extra_context" in event.properties:
-            message = f"{mention_prefix}{event.message}"
-        else:
-            message = f"{mention_prefix}{event.message}"
-            session.record_history(event.nickname, message, timestamp)
-            if event.at or (timestamp - session.last_active_time) < self.chime_in_cooldown:
-                return
-            if session.execute_lock.locked() or session.aside_lock.locked():
-                return
-            async with session.execute_lock, session.aside_lock:
-                prompt_text = session.prompt_text
-                if chime_in_reply := await self._call_chime_in(session, event, prompt_text):
-                    self.send(chime_in_reply, event)
-                    session.last_active_time = timestamp
-                    session.record_turn(prompt_text, chime_in_reply)
-                return
-        session.record_history(event.nickname, message, timestamp)
-        if session.execute_lock.locked():
-            if session.aside_lock.locked() or session.idle_event.is_set():
-                return
-            async with session.aside_lock:
-                aside_reply = await self._call_aside(session, event, session.prompt_text, session.current_output)
-                if aside_reply:
-                    self.send(aside_reply, event)
-                    session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
-            return
-        async with session.execute_lock:
-            compact_task = None
-            prompt_text = session.prompt_text
-            if session.should_summarize(message, timestamp):
-                compact_task = asyncio.create_task(self._compact_context(session, event))
-            intro = await self._route(prompt_text, session, event)
-            session.extend_tools(self.select_tools(INTRINSIC_CATEGORY))
-            session.extend_tools(self.select_tools(intro))
-            if (call := event.call("flat_context")) and (flat_context := await call):
-                session.input_text("<quote>\n")
-                for unit in flat_context:
-                    if unit["text"]:
-                        session.input_text(f'{unit["nickname"]}:{unit["text"]}')
-                    if unit["images"]:
-                        session.input_image(unit["images"])
-                session.input_text("\n</quote>")
-            if image_list := event.image_list:
-                images = await asyncio.gather(*(map(self._api.download_url, image_list)))
-                session.input_image(image for image in images if image)
-            try:
-                await self._activate_intro(intro, session, event)
-            except Exception as e:
-                logger.warning("[%s][INTRO HOOK][%s] session %s failed: %s: %s", self.name, intro, session.session_id, type(e).__name__, e)
-            if "extra_context" in event.properties:
-                session.unit_prompts.extend(event.extra_context)
-            session.unit_prompts.append(f"Now:{self.today} {now.strftime("%I:%M %p")}")
-            if compact_task:
-                await compact_task
-            session.input_text(session.prompt_text)
-            session.extend_messages()
-            await self._execute_session(session, event, timestamp)
-
     def submit_turn_for_wakeup(self, turn: Turn, event: Event):
         """提交一轮唤醒调用链。
 
@@ -725,11 +714,23 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             event (Event): 当前事件。
         """
         session = self.current_session(self.session_id(event))
-        try:
-            await self._handle_input(session, event)
-        except SessionComplete as e:
-            if reply := e.data:
-                self.send(reply, event)
+        if "nicknames" not in session.extra:
+            session.extra["nicknames"] = {}
+        nicknames = cast(dict[str, str], session.extra["nicknames"])
+        nicknames[event.user_id] = event.nickname
+        message = list[str]()
+        if event.to_me:
+            message.append(f"@ME")
+        for user_id in event.at:
+            message.append(f"@{nicknames.get(user_id, user_id)}")
+        message.append(event.message)
+        message = " ".join(message)
+        timestamp = time.time()
+        session.record_history(event.nickname, message, timestamp)
+        if event.to_me or "extra_context" in event.properties:
+            await self._handle_prompt(session, event, message, timestamp)
+        else:
+            await self._handle_chime_in(session, event, timestamp)
         self.update_usage(session.usage_counter)
 
 
