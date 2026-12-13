@@ -22,6 +22,8 @@ from .config import HybridOpenAIConfig, CONFIG, PROMPTS
 from .constants import (
     USER_TAG_START,
     USER_TAG_END,
+    QUOTE_TAG_START,
+    QUOTE_TAG_END,
     TOOLCALL_PROMPT,
     ON_CHAT,
     ON_CHAT_DESC,
@@ -42,7 +44,7 @@ from .constants import (
     WAKEUP_TIP,
 )
 
-from typing import cast, override, TypedDict
+from typing import cast, override, TypedDict, Literal
 from .typing import ToolMessage, ToolCallInfo, AssistantMessage
 from .typing.json_schema import BaseJSONSchemaType
 
@@ -52,6 +54,28 @@ def assistant_content(message: AssistantMessage):
     if content:
         return content.strip()
     return ""
+
+
+async def extract_quote(event: Event):
+    call = event.call("flat_context")
+    if not call:
+        return
+    try:
+        flat_context = await call
+    except Exception:
+        return
+    if not flat_context:
+        return
+    qoute_content = list[str | Literal[0]]()
+    qoute_images = list[str]()
+    for unit in flat_context:
+        if unit["text"]:
+            qoute_content.append(f'{unit["nickname"]}: {unit["text"]}')
+        if unit["images"]:
+            for image in unit["images"]:
+                qoute_content.append(0)
+                qoute_images.append(image)
+    return qoute_content, qoute_images
 
 
 class ToolCallError(TypedDict):
@@ -551,6 +575,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             return
         async with session.aside_lock:
             if session.cursor is None:
+                session.record_history(event.nickname, message, timestamp, event.image_list)
                 return
             api = self.api("aside")
             turn = session.create_turn()
@@ -579,37 +604,53 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             except Exception as e:
                 logger.warning("[%s][ASIDE] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
 
-    async def _handle_primary(self, session: Session, event: Event, message: str, timestamp: float):
+    async def _handle_main(self, session: Session, event: Event, message: str, timestamp: float):
         async with session.execute_lock:
             compact_task = None
-            prompt_text = session.history_content
             if session.should_summarize(message, timestamp):
                 compact_task = asyncio.create_task(self._compact_context(session, event))
-            intro = await self._route(prompt_text, session, event)
+            nick_tag = USER_TAG_START.format(event.nickname)
+            history_content = session.history_content
+            intro = await self._route(f"{history_content}{nick_tag}{message}{USER_TAG_END}", session, event)
             session.extend_tools(self.select_tools(INTRINSIC_CATEGORY))
             session.extend_tools(self.select_tools(intro))
-            session.input_text(session.history_content)
-            if (call := event.call("flat_context")) and (flat_context := await call):
-                session.input_text("<quote>\n")
-                for unit in flat_context:
-                    if unit["text"]:
-                        session.input_text(f'{unit["nickname"]}:{unit["text"]}')
-                    if unit["images"]:
-                        session.input_image(unit["images"])
-                session.input_text("\n</quote>")
-            session.input_text(USER_TAG_START.format(event.nickname))
-            session.input_text(message)
-            if image_list := event.image_list:
-                images = await asyncio.gather(*(map(session.api.download_url, image_list)))
-                session.input_image(image for image in images if image)
-            session.input_text(USER_TAG_END)
             try:
                 await self._activate_intro(intro, session, event)
             except Exception as e:
                 logger.warning("[%s][INTRO HOOK][%s] session %s failed: %s: %s", self.name, intro, session.session_id, type(e).__name__, e)
+            if quote := await extract_quote(event):
+                qoute_content, qoute_images = quote
+                qoute_images = await asyncio.gather(*(map(session.api.download_url, reversed(qoute_images))))
+                quote = qoute_content, qoute_images
+            if image_list := event.image_list:
+                images = await asyncio.gather(*(map(session.api.download_url, image_list)))
+                images = tuple(image for image in images if image)
+            else:
+                images = None
+            if compact_task:
+                await compact_task
+                session.input_text(session.history_content)
+            else:
+                session.input_text(history_content)
+            if quote:
+                session.input_text(QUOTE_TAG_START)
+                for unit in qoute_content:
+                    if unit == 0:
+                        iamge = qoute_images.pop()
+                        if not iamge:
+                            continue
+                        session.input_image(iamge)
+                    else:
+                        session.input_text(unit)
+                session.input_text(QUOTE_TAG_END)
+            session.input_text(nick_tag)
+            session.input_text(message)
+            if images:
+                session.input_image(images)
+            session.input_text(USER_TAG_END)
             if "extra_context" in event.properties:
                 session.unit_prompts.extend(event.extra_context)
-            session.unit_prompts.append(f"Now:{self.today} {datetime.fromtimestamp(timestamp).strftime("%I:%M %p")}")
+            session.unit_prompts.append(f"Now:{datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %I:%M %p")}")
             if compact_task:
                 await compact_task
             session.extend_messages()
@@ -626,8 +667,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             if session.execute_lock.locked():
                 await self._handle_aside(session, event, message, timestamp)
             else:
-                await self._handle_primary(session, event, message, timestamp)
+                await self._handle_main(session, event, message, timestamp)
         except SessionComplete as e:
+            session.record_history(event.nickname, message, timestamp, event.image_list)
             if reply := e.data:
                 self.send(reply, event)
 
@@ -669,7 +711,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         turn.activate()
         return assistant_content(await turn.call_api()).upper().startswith("YES")
 
-    async def _handle_ambient(self, session: Session, event: Event, timestamp: float):
+    async def _handle_ambient(self, session: Session, event: Event, message: str, timestamp: float):
         """执行非 at 回复。
 
         使用插话专用的 API 配置和提示词，根据当前会话历史及输入内容生成回复。
