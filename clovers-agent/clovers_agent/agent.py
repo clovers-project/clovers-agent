@@ -306,7 +306,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
 
         Args:
             call_info (ToolCallInfo): 模型返回的工具调用信息。
-            session (Turn): 当前轮次。
+            turn (Turn): 当前轮次。
             event (Event): 当前事件。
 
         Returns:
@@ -315,8 +315,8 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         name = call_info["function"]["name"]
         tc_id = call_info["id"]
         raw_args = call_info["function"]["arguments"]
-        logger.info("[%s][CALL][%s]", self.name, name)
-        logger.debug("[%s][CALL][%s][IN] %s", self.name, name, raw_args)
+        logger.info("[%s][%s][CALL][%s]", self.name, turn.session_id, name)
+        logger.debug("[%s][%s][CALL][%s][IN] %s", self.name, turn.session_id, name, raw_args)
         if name not in self.tool_invoker:
             return {"role": "tool", "tool_call_id": tc_id, "content": f"`{name}`: not found"}
         try:
@@ -329,9 +329,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             return {"role": "tool", "tool_call_id": tc_id, "content": f"`{name}`: invalid args: {e}"}
         try:
             content = await invoker
-            logger.debug("[%s][CALL][%s][OUT] %s", self.name, name, content)
+            logger.debug("[%s][%s][CALL][%s][OUT] %s", self.name, turn.session_id, name, content)
         except Exception as e:
-            logger.exception("[%s][CALL][%s][%s] failed", self.name, name, tc_id)
+            logger.exception("[%s][%s][CALL FAILED][%s][%s]", self.name, turn.session_id, name, tc_id)
             self.tool_failures.append({"name": name, "args": args, "traceback": traceback.format_exception(e)})
             return {"role": "tool", "tool_call_id": tc_id, "content": f"`{name}` failed"}
         if not isinstance(content, str):
@@ -373,7 +373,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
 
             raise TimeoutError(f"Maximum tool call chain length exceeded")
         except Exception as e:
-            logger.exception("[%s][CALL TURN] session %s failed", self.name, turn.session_id)
+            logger.exception("[%s][%s][TURN FAILED]", self.name, turn.session_id)
             file = f"payload_{turn.session_id} {datetime.now().strftime('%Y%m%d-%H%M%S')} {secrets.token_hex(4)}.json"
             save_json(self.session_dir / turn.session_id / file, turn.payload)
             turn.deactivate()
@@ -495,10 +495,10 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             intro = await self.intro_invoker[router](self, session, event)
             session.api
             session.payload
-            logger.info("[%s][ROUTER] %s", self.name, router)
+            logger.info("[%s][%s][ROUTER] %s", self.name, session.session_id, router)
         except Exception as e:
             intro = await on_chat(self, session, event)
-            logger.warning("[%s][ROUTER] session %s failed: %s: %s", self.name, session.session_id, type(e).__name__, e)
+            logger.warning("[%s][%s][ROUTER FAILED] %s: %s", self.name, session.session_id, type(e).__name__, e)
         return intro
 
     async def _compact_context(self, session: Session, event: Event):
@@ -520,9 +520,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             if not tool_calls:
                 raise ValueError(f"Expected tool_calls, got {message}")
             await self.invoke_tool(tool_calls[0], turn, event)
-            logger.info("[%s][SUMMARY]", self.name)
+            logger.info("[%s][%s][SUMMARY]", self.name, session.session_id)
         except Exception as e:
-            logger.warning("[%s][SUMMARY] failed: %s", self.name, e)
+            logger.warning("[%s][%s][SUMMARY FAILED] %s: %s", self.name, session.session_id, type(e).__name__, e)
             return
 
     async def _execute_session(self, session: Session, event: Event, timestamp: float):
@@ -600,9 +600,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                     self.send(aside_reply, event)
                     session.record_history(event.nickname, message, timestamp, image_list, True)
                     session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
-                logger.info("[%s][ASIDE]", self.name)
+                logger.info("[%s][%s][ASIDE]", self.name, session.session_id)
             except Exception as e:
-                logger.warning("[%s][ASIDE] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
+                logger.warning("[%s][%s][ASIDE FAILED] %s: %s", self.name, session.session_id, type(e).__name__, e)
 
     async def _handle_main(self, session: Session, event: Event, message: str, timestamp: float):
         async with session.execute_lock:
@@ -617,7 +617,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             try:
                 await self._activate_intro(intro, session, event)
             except Exception as e:
-                logger.warning("[%s][INTRO HOOK][%s] session %s failed: %s: %s", self.name, intro, session.session_id, type(e).__name__, e)
+                logger.warning("[%s][%s][INTRO HOOK FAILED][%s] %s: %s", self.name, session.session_id, intro, type(e).__name__, e)
             if quote := await extract_quote(event):
                 qoute_content, qoute_images = quote
                 qoute_images = await asyncio.gather(*(map(session.api.download_url, reversed(qoute_images))))
@@ -724,39 +724,46 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             str | None: 回复文本
         """
         if event.at:
-            return False
+            session.record_history(event.nickname, message, timestamp, event.image_list)
+            return
         if session.execute_lock.locked() or session.aside_lock.locked():
-            return False
+            session.record_history(event.nickname, message, timestamp, event.image_list)
+            return
         idle = timestamp - session.last_active_time
         if idle < self.followup_cooldown:
             decision = self._decision_followup
         elif idle > self.chime_in_cooldown:
             decision = self._decision_chime_in
         else:
-            return False
+            session.record_history(event.nickname, message, timestamp, event.image_list)
+            return
         async with session.execute_lock, session.aside_lock:
             content = session.history_content
             if not await decision(session, content):
-                return False
+                session.record_history(event.nickname, message, timestamp, event.image_list)
+                return
+            api = self.api("ambient")
             turn = session.create_turn()
-            turn.create_payload(self.api("ambient"), self.chat_prompt)
+            turn.create_payload(api, self.chat_prompt)
             turn.payload["messages"].extend(session.messages)
             turn.input_text(content)
+            turn.input_text(USER_TAG_START.format(event.nickname))
+            turn.input_text(message)
             if image_list := event.image_list:
-                images = await asyncio.gather(*(map(self.api("").download_url, image_list)))
+                images = await asyncio.gather(*(map(api.download_url, image_list)))
                 turn.input_image(image for image in images if image)
+            turn.input_text(USER_TAG_END)
+            current_input = turn.current_input.copy()
             turn.activate()
             try:
-                message = await turn.call_api()
-                reply = assistant_content(message)
-                logger.info("[%s][AMBIENT]", self.name)
+                reply = assistant_content(await turn.call_api())
+                logger.info("[%s][%s][AMBIENT]", self.name, session.session_id)
                 if reply:
                     self.send(reply, event)
                     session.last_active_time = timestamp
-                    session.record_turn(content, reply)
+                    session.record_turn(current_input, reply)
             except Exception as e:
-                logger.warning("[%s][AMBIENT] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
-        return True
+                logger.warning("[%s][%s][AMBIENT FAILED] %s: %s", self.name, session.session_id, type(e).__name__, e)
 
     async def on_input(self, event: Event):
         """处理外部输入事件的入口。

@@ -372,21 +372,19 @@ class Session(Turn):
     def history_content(self):
         return "\n".join(format_message(tag, content) for tag, content, _ in self.message_history) + "\n"
 
-    def record_turn(self, turn_input: str | MultimodalContent, turn_output: str):
+    def record_turn(self, turn_input: MultimodalContent, turn_output: str):
         timestamp = self.last_active_time
-        if isinstance(turn_input, list):
-            contents: list[str] = []
-            for seg in turn_input:
-                match seg["type"]:
-                    case "text":
-                        contents.append(seg["text"])
-                    case "image_url":
-                        url = seg["image_url"]["url"]
-                        image_id = next(self.image_id)
-                        contents.append(f"[image:{image_id}]")
-                        self.image_recorder.append({"image_id": image_id, "url": url, "timestamp": timestamp, "downloaded": True})
-            turn_input = " ".join(contents)
-        record: Record = ({"role": "user", "content": turn_input}, {"role": "assistant", "content": turn_output}, timestamp)
+        contents: list[str] = []
+        for seg in turn_input:
+            match seg["type"]:
+                case "text":
+                    contents.append(seg["text"])
+                case "image_url":
+                    url = seg["image_url"]["url"]
+                    image_id = next(self.image_id)
+                    contents.append(f"[image:{image_id}]")
+                    self.image_recorder.append({"image_id": image_id, "url": url, "timestamp": timestamp, "downloaded": True})
+        record: Record = ({"role": "user", "content": " ".join(contents)}, {"role": "assistant", "content": turn_output}, timestamp)
         self.router_recorder.append(record)
         self.recorder.append(record)
         self.decouple_count += len(record[0]["content"]) + len(record[1]["content"])
