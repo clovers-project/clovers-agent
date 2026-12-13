@@ -159,6 +159,7 @@ and any requests that do not clearly fit another tool."""
     LOAD_TOOLS_DESC: str = """\
 Dynamically inject the tools in a category into the currently available tools.
 Use this when the available tools are insufficient to complete the task."""
+    IMAGE_TAG: str = "[image:{image_id}] "
     READ_IMAGE_BY_ID: str = "read_image_by_id"
     READ_IMAGE_BY_ID_DESC: str = """\
 上下文中的图片已替换成格式为 [image:image_id] 的标签
@@ -265,7 +266,7 @@ class Config(BaseConfig):
     """最大调用深度"""
     chime_in_cooldown: int = 3600
     """主动参与话题冷却（秒）"""
-    followup_cooldown: int = 60
+    followup_cooldown: int = 180
     """回复后允许继续主动发言的时间窗口（秒）"""
     session: SessionConfig = SessionConfig()
     """会话配置"""

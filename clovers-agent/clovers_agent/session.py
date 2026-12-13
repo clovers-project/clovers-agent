@@ -14,6 +14,7 @@ from .constants import (
     ASSISTANT_TAG,
     HISTORY_TAG,
     TIPS_TAG,
+    IMAGE_TAG,
     READ_IMAGE_BY_ID_INFO,
     EXECUTE_SCRIPT,
     EXECUTE_SCRIPT_DESC,
@@ -306,14 +307,26 @@ class Session(Turn):
     def messages(self):
         return tuple(iter_recoder(self.recorder))
 
-    def record_history(self, tag: str | InputTag, content: str, timestamp: float):
+    def record_history(
+        self,
+        tag: str | InputTag,
+        content: str,
+        images: Iterable[str],
+        timestamp: float,
+    ):
         timeout = timestamp - self.memory_timeout
         while self.image_recorder and (self.image_recorder[0][2] <= timeout):
             self.image_recorder.popleft()
         timeout = timestamp - self.silence_timeout
         while self.message_history and (self.message_history[0][2] <= timeout):
             self.message_history.popleft()
-        self.message_history.append((tag, content, timestamp))
+        if images:
+            contents = [content, "\n"]
+            for image in images:
+                image_id = next(self.image_id)
+                self.image_recorder.append((image_id, image, timestamp))
+                contents.append(IMAGE_TAG.format(image_id=image_id))
+        self.message_history.append((tag, " ".join(contents), timestamp))
 
     def should_summarize(self, message: str, timestamp: float):
         if not self.recorder:
@@ -357,9 +370,9 @@ class Session(Turn):
                     case "image_url":
                         url = seg["image_url"]["url"]
                         image_id = next(self.image_id)
-                        contents.append(f" [image:{image_id}] ")
+                        contents.append(f"[image:{image_id}]")
                         self.image_recorder.append((image_id, url, timestamp))
-            turn_input = "".join(contents)
+            turn_input = " ".join(contents)
         record: Record = ({"role": "user", "content": turn_input}, {"role": "assistant", "content": turn_output}, timestamp)
         self.router_recorder.append(record)
         self.recorder.append(record)

@@ -576,13 +576,13 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         try:
             if session.execute_lock.locked():
                 if session.aside_lock.locked() or session.idle_event.is_set():
-                    return
+                    return False
                 async with session.aside_lock:
                     aside_reply = await self._call_aside(session, event, session.prompt_text, session.current_output)
                     if aside_reply:
                         self.send(aside_reply, event)
                         session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
-                return
+                return False
             async with session.execute_lock:
                 compact_task = None
                 prompt_text = session.prompt_text
@@ -619,6 +619,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         except SessionComplete as e:
             if reply := e.data:
                 self.send(reply, event)
+        return True
 
     async def _decision_followup(self, session: Session, message: str):
         """执行续问决策。
@@ -671,20 +672,20 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             str | None: 回复文本
         """
         if event.at:
-            return
+            return False
         if session.execute_lock.locked() or session.aside_lock.locked():
-            return
-        t = timestamp - session.last_active_time
-        if t < self.followup_cooldown:
+            return False
+        idle = timestamp - session.last_active_time
+        if idle < self.followup_cooldown:
             decision = self._decision_followup
-        elif t > self.chime_in_cooldown:
+        elif idle > self.chime_in_cooldown:
             decision = self._decision_chime_in
         else:
-            return
+            return False
         async with session.execute_lock, session.aside_lock:
             content = session.prompt_text
             if not await decision(session, content):
-                return
+                return False
             turn = session.create_turn()
             turn.create_payload(self.api("ambient"), self.chat_prompt)
             turn.payload["messages"].extend(session.messages)
@@ -703,6 +704,33 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                     session.record_turn(content, reply)
             except Exception as e:
                 logger.warning("[%s][AMBIENT] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
+        return True
+
+    async def on_input(self, event: Event):
+        """处理外部输入事件的入口。
+
+        Args:
+            event (Event): 当前事件。
+        """
+        session = self.current_session(self.session_id(event))
+        if "nicknames" not in session.extra:
+            session.extra["nicknames"] = {}
+        nicknames = cast(dict[str, str], session.extra["nicknames"])
+        nicknames[event.user_id] = event.nickname
+        message = list[str]()
+        if event.to_me:
+            message.append(f"@ME")
+        for user_id in event.at:
+            message.append(f"@{nicknames.get(user_id, user_id)}")
+        message.append(event.message)
+        message = " ".join(message)
+        timestamp = time.time()
+        session.record_history(event.nickname, message, event.image_list, timestamp)
+        if event.to_me or "extra_context" in event.properties:
+            await self._handle_mention(session, event, message, timestamp)
+        else:
+            await self._handle_ambient(session, event, timestamp)
+        self.update_usage(session.usage_counter)
 
     async def _run_wakeup(self, session: Session, event: Event, action_time: float):
         """执行唤醒
@@ -757,32 +785,6 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             wakeup_context = session.wakeup_context
         turn.usage_counter = wakeup_context.turn.usage_counter
         wakeup_context.tasks.append(asyncio.create_task(self.resolve_turn(turn, event)))
-
-    async def on_input(self, event: Event):
-        """处理外部输入事件的入口。
-
-        Args:
-            event (Event): 当前事件。
-        """
-        session = self.current_session(self.session_id(event))
-        if "nicknames" not in session.extra:
-            session.extra["nicknames"] = {}
-        nicknames = cast(dict[str, str], session.extra["nicknames"])
-        nicknames[event.user_id] = event.nickname
-        message = list[str]()
-        if event.to_me:
-            message.append(f"@ME")
-        for user_id in event.at:
-            message.append(f"@{nicknames.get(user_id, user_id)}")
-        message.append(event.message)
-        message = " ".join(message)
-        timestamp = time.time()
-        session.record_history(event.nickname, message, timestamp)
-        if event.to_me or "extra_context" in event.properties:
-            await self._handle_mention(session, event, message, timestamp)
-        else:
-            await self._handle_ambient(session, event, timestamp)
-        self.update_usage(session.usage_counter)
 
 
 async def on_chat(agent: CloversAgent, turn: Turn, event: Event):
