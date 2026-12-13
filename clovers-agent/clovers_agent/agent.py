@@ -598,7 +598,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                     await self.invoke_tool(tool_calls[0], turn, event)
                 elif aside_reply := assistant_content(assistant_message):
                     self.send(aside_reply, event)
-                    session.record_history(event.nickname, message, timestamp, image_list)
+                    session.record_history(event.nickname, message, timestamp, image_list, True)
                     session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
                 logger.info("[%s][ASIDE]", self.name)
             except Exception as e:
@@ -861,10 +861,17 @@ async def load_tools(agent: CloversAgent, turn: Turn, event: Event, category: st
 
 @cast_invoker
 async def read_image_by_id(agent: CloversAgent, turn: Turn, event: Event, image_id: int):
-    url = agent.current_session(turn.session_id).image_url(image_id)
-    if not url:
+    image_recorder = agent.current_session(turn.session_id).image_recorder
+    record = next((x for x in image_recorder if x["image_id"] == image_id), None)
+    if not record:
         return f"Error: [image:{image_id}] is missing."
-    turn.pending_content.append({"type": "image_url", "image_url": {"url": url}})
+    if not record["downloaded"]:
+        image_url = await turn.api.download_url(record["url"])
+        if not image_url:
+            return f"Error: [image:{image_id}] is missing."
+        record["downloaded"] = True
+        record["url"] = image_url
+    turn.pending_content.append({"type": "image_url", "image_url": {"url": record["url"]}})
     return "OK"
 
 

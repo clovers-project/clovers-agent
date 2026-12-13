@@ -40,6 +40,13 @@ if TYPE_CHECKING:
 type Record = tuple[TextUserMessage, AssistantMessage, float]
 
 
+class ImageRecord(TypedDict):
+    image_id: int
+    url: str
+    timestamp: float
+    downloaded: bool
+
+
 class SessionComplete(BaseException):
     def __init__(self, data: str | None) -> None:
         super().__init__()
@@ -257,7 +264,7 @@ class Session(Turn):
         self.router_recorder: deque[Record] = deque(maxlen=router_size)
         self.memory_size = memory_size
         self.memory_timeout = memory_timeout
-        self.image_recorder: deque[tuple[int, str, float]] = deque()
+        self.image_recorder: deque[ImageRecord] = deque()
         self.image_id = count()
         self.message_history: deque[tuple[str | InputTag, str, float]] = deque(maxlen=silence_size)
         self.silence_timeout = silence_timeout
@@ -318,9 +325,10 @@ class Session(Turn):
         content: str,
         timestamp: float,
         images: Iterable[str] | None = None,
+        downloaded: bool = False,
     ):
         timeout = timestamp - self.memory_timeout
-        while self.image_recorder and (self.image_recorder[0][2] <= timeout):
+        while self.image_recorder and (self.image_recorder[0]["timestamp"] <= timeout):
             self.image_recorder.popleft()
         timeout = timestamp - self.silence_timeout
         while self.message_history and (self.message_history[0][2] <= timeout):
@@ -329,7 +337,7 @@ class Session(Turn):
             contents = [content, "\n"]
             for image in images:
                 image_id = next(self.image_id)
-                self.image_recorder.append((image_id, image, timestamp))
+                self.image_recorder.append({"image_id": image_id, "url": image, "timestamp": timestamp, "downloaded": downloaded})
                 contents.append(IMAGE_TAG.format(image_id=image_id))
         self.message_history.append((tag, " ".join(contents), timestamp))
 
@@ -376,7 +384,7 @@ class Session(Turn):
                         url = seg["image_url"]["url"]
                         image_id = next(self.image_id)
                         contents.append(f"[image:{image_id}]")
-                        self.image_recorder.append((image_id, url, timestamp))
+                        self.image_recorder.append({"image_id": image_id, "url": url, "timestamp": timestamp, "downloaded": True})
             turn_input = " ".join(contents)
         record: Record = ({"role": "user", "content": turn_input}, {"role": "assistant", "content": turn_output}, timestamp)
         self.router_recorder.append(record)
@@ -384,9 +392,6 @@ class Session(Turn):
         self.decouple_count += len(record[0]["content"]) + len(record[1]["content"])
         self.message_history.clear()
         save_jsonl(self.recorder_file, record)
-
-    def image_url(self, image_id: int) -> str | None:
-        return next((url for i, url, _ in self.image_recorder if i == image_id), None)
 
     def cleanup(self):
         with contextlib.suppress(Exception):
