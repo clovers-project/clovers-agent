@@ -586,8 +586,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             turn.input_text(USER_TAG_START.format(event.nickname))
             turn.input_text(message)
             if image_list := event.image_list:
-                images = await asyncio.gather(*(map(api.download_url, image_list)))
-                turn.input_image(image for image in images if image)
+                image_list = await asyncio.gather(*(map(api.download_url, image_list)))
+                image_list = [image for image in image_list if image]
+                turn.input_image(image_list)
             turn.input_text(USER_TAG_END)
             turn.payload["tools"] = [INJECT_PROMPT_INFO]
             turn.unit_prompts.append(self.aside_prompt.format(session.current_output))
@@ -738,16 +739,17 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             session.record_history(event.nickname, message, timestamp, event.image_list)
             return
         async with session.execute_lock, session.aside_lock:
-            content = session.history_content
-            if not await decision(session, content):
+            nick_tag = USER_TAG_START.format(event.nickname)
+            history_content = session.history_content
+            if not await decision(session, f"{history_content}{nick_tag}{message}{USER_TAG_END}"):
                 session.record_history(event.nickname, message, timestamp, event.image_list)
                 return
             api = self.api("ambient")
             turn = session.create_turn()
             turn.create_payload(api, self.chat_prompt)
             turn.payload["messages"].extend(session.messages)
-            turn.input_text(content)
-            turn.input_text(USER_TAG_START.format(event.nickname))
+            turn.input_text(history_content)
+            turn.input_text(nick_tag)
             turn.input_text(message)
             if image_list := event.image_list:
                 images = await asyncio.gather(*(map(api.download_url, image_list)))
@@ -810,14 +812,14 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             if not unseen_tasks:
                 break
             seen.update(unseen_tasks)
-            await asyncio.gather(*unseen_tasks)
+            await asyncio.gather(*unseen_tasks, return_exceptions=True)
         session.wakeup_context = None
         try:
             async with session.execute_lock:
                 recorder = session.recorder
                 session.resume(wakeup_context.turn)
                 session.unit_prompts.append(WAKEUP_TIP)
-                session.unit_prompts.extend("\n---\n".join(task.result() or "None" for task in tasks))
+                session.unit_prompts.append("\n---\n".join(task.result() or "None" for task in tasks))
                 session.payload["messages"].extend(iter_recoder(reversed(tuple(x for x in reversed(recorder) if x[2] > action_time))))
                 session.input_text(session.history_content)
                 await self._execute_session(session, event, time.time())
