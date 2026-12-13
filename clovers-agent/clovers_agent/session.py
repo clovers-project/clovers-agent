@@ -339,7 +339,8 @@ class Session(Turn):
                 image_id = next(self.image_id)
                 self.image_recorder.append({"image_id": image_id, "url": image, "timestamp": timestamp, "downloaded": downloaded})
                 contents.append(IMAGE_TAG.format(image_id=image_id))
-        self.message_history.append((tag, " ".join(contents), timestamp))
+            content = " ".join(contents)
+        self.message_history.append((tag, content, timestamp))
 
     def should_summarize(self, message: str, timestamp: float):
         if not self.recorder:

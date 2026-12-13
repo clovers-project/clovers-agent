@@ -550,9 +550,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 session.current_output = reply
                 self.send(reply, event)
         if reply:
-            current_input[-1] = {"type": "text", "text": session.history_content}
             session.record_turn(current_input, reply)
-        return reply
 
     async def _handle_aside(self, session: Session, event: Event, message: str, timestamp: float):
         """处理主任务执行期间的旁路交互。
@@ -819,7 +817,12 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 recorder = session.recorder
                 session.resume(wakeup_context.turn)
                 session.unit_prompts.append(WAKEUP_TIP)
-                session.unit_prompts.append("\n---\n".join(task.result() or "None" for task in tasks))
+                for task in tasks:
+                    try:
+                        session.unit_prompts.append(f"\n\n---\n\n{task.result()}")
+                    except Exception as e:
+                        logger.exception("[%s][%s][TASK FAILED] %s: %s", self.name, session.session_id, type(e).__name__, e)
+                        session.unit_prompts.append("\n\n---\n\nTASK FAILED")
                 session.payload["messages"].extend(iter_recoder(reversed(tuple(x for x in reversed(recorder) if x[2] > action_time))))
                 session.input_text(session.history_content)
                 await self._execute_session(session, event, time.time())
