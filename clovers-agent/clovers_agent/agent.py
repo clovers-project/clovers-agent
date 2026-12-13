@@ -6,7 +6,7 @@ import json
 import inspect
 import asyncio
 import secrets
-import httpx
+import httpx2 as httpx
 import frontmatter
 from pathlib import Path
 from datetime import datetime
@@ -562,9 +562,54 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 session.current_output = reply
                 self.send(reply, event)
         if reply:
-            current_input[-1] = {"type": "text", "text": session.prompt_text}
+            current_input[-1] = {"type": "text", "text": session.history_context}
             session.record_turn(current_input, reply)
         return reply
+
+    async def _handle_aside(self, session: Session, event: Event, message: str, timestamp: float):
+        if session.aside_lock.locked() or session.idle_event.is_set():
+            session.record_history(event.nickname, message, timestamp, event.image_list)
+            return
+        async with session.aside_lock:
+            context = session.history_context
+            aside_reply = await self._call_aside(session, event, context, session.current_output)
+            session.record_history(event.nickname, message, timestamp, event.image_list)
+            if aside_reply:
+                self.send(aside_reply, event)
+                session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
+
+    async def _handle_primary(self, session: Session, event: Event, message: str, timestamp: float):
+        async with session.execute_lock:
+            compact_task = None
+            prompt_text = session.history_context
+            if session.should_summarize(message, timestamp):
+                compact_task = asyncio.create_task(self._compact_context(session, event))
+            intro = await self._route(prompt_text, session, event)
+            session.extend_tools(self.select_tools(INTRINSIC_CATEGORY))
+            session.extend_tools(self.select_tools(intro))
+            if (call := event.call("flat_context")) and (flat_context := await call):
+                session.input_text("<quote>\n")
+                for unit in flat_context:
+                    if unit["text"]:
+                        session.input_text(f'{unit["nickname"]}:{unit["text"]}')
+                    if unit["images"]:
+                        session.input_image(unit["images"])
+                session.input_text("\n</quote>")
+            if image_list := event.image_list:
+                images = await asyncio.gather(*(map(self.api("").download_url, image_list)))
+                session.input_image(image for image in images if image)
+            try:
+                await self._activate_intro(intro, session, event)
+            except Exception as e:
+                logger.warning("[%s][INTRO HOOK][%s] session %s failed: %s: %s", self.name, intro, session.session_id, type(e).__name__, e)
+            if "extra_context" in event.properties:
+                session.unit_prompts.extend(event.extra_context)
+            session.unit_prompts.append(f"Now:{self.today} {datetime.fromtimestamp(timestamp).strftime("%I:%M %p")}")
+            if compact_task:
+                await compact_task
+            session.input_text(session.history_context)
+            session.extend_messages()
+            await self._execute_session(session, event, timestamp)
 
     async def _handle_mention(self, session: Session, event: Event, message: str, timestamp: float):
         """处理会话中的输入事件。
@@ -575,51 +620,12 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         """
         try:
             if session.execute_lock.locked():
-                if session.aside_lock.locked() or session.idle_event.is_set():
-                    return False
-                async with session.aside_lock:
-                    aside_reply = await self._call_aside(session, event, session.prompt_text, session.current_output)
-                    if aside_reply:
-                        self.send(aside_reply, event)
-                        session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
-                return False
-            async with session.execute_lock:
-                compact_task = None
-                prompt_text = session.prompt_text
-                if session.should_summarize(message, timestamp):
-                    compact_task = asyncio.create_task(self._compact_context(session, event))
-                intro = await self._route(prompt_text, session, event)
-                session.extend_tools(self.select_tools(INTRINSIC_CATEGORY))
-                session.extend_tools(self.select_tools(intro))
-                if (call := event.call("flat_context")) and (flat_context := await call):
-                    session.input_text("<quote>\n")
-                    for unit in flat_context:
-                        if unit["text"]:
-                            session.input_text(f'{unit["nickname"]}:{unit["text"]}')
-                        if unit["images"]:
-                            session.input_image(unit["images"])
-                    session.input_text("\n</quote>")
-                if image_list := event.image_list:
-                    images = await asyncio.gather(*(map(self.api("").download_url, image_list)))
-                    session.input_image(image for image in images if image)
-                try:
-                    await self._activate_intro(intro, session, event)
-                except Exception as e:
-                    logger.warning(
-                        "[%s][INTRO HOOK][%s] session %s failed: %s: %s", self.name, intro, session.session_id, type(e).__name__, e
-                    )
-                if "extra_context" in event.properties:
-                    session.unit_prompts.extend(event.extra_context)
-                session.unit_prompts.append(f"Now:{self.today} {datetime.fromtimestamp(timestamp).strftime("%I:%M %p")}")
-                if compact_task:
-                    await compact_task
-                session.input_text(session.prompt_text)
-                session.extend_messages()
-                await self._execute_session(session, event, timestamp)
+                await self._handle_aside(session, event, message, timestamp)
+            else:
+                await self._handle_primary(session, event, message, timestamp)
         except SessionComplete as e:
             if reply := e.data:
                 self.send(reply, event)
-        return True
 
     async def _decision_followup(self, session: Session, message: str):
         """执行续问决策。
@@ -683,7 +689,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         else:
             return False
         async with session.execute_lock, session.aside_lock:
-            content = session.prompt_text
+            content = session.history_context
             if not await decision(session, content):
                 return False
             turn = session.create_turn()
@@ -725,11 +731,10 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         message.append(event.message)
         message = " ".join(message)
         timestamp = time.time()
-        session.record_history(event.nickname, message, event.image_list, timestamp)
         if event.to_me or "extra_context" in event.properties:
             await self._handle_mention(session, event, message, timestamp)
         else:
-            await self._handle_ambient(session, event, timestamp)
+            await self._handle_ambient(session, event, message, timestamp)
         self.update_usage(session.usage_counter)
 
     async def _run_wakeup(self, session: Session, event: Event, action_time: float):
@@ -761,7 +766,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 session.unit_prompts.append(WAKEUP_TIP)
                 session.unit_prompts.extend("\n---\n".join(task.result() or "None" for task in tasks))
                 session.payload["messages"].extend(iter_recoder(reversed(tuple(x for x in reversed(recorder) if x[2] > action_time))))
-                session.input_text(session.prompt_text)
+                session.input_text(session.history_context)
                 await self._execute_session(session, event, time.time())
         except SessionComplete as e:
             if reply := e.data:

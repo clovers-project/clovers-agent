@@ -1,4 +1,4 @@
-import httpx
+import httpx2 as httpx
 from clovers.logger import logger
 from .utils import to_b64url, parse_b64uri, read_file_url, deep_add, retry_httpx
 from .config import OpenAIConfig, HybridOpenAIConfig

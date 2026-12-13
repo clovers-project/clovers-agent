@@ -10,7 +10,8 @@ from .utils import load_jsonl, save_jsonl
 from .config import SESSION as SESSION_CONFIG
 from .constants import (
     SYSTEM_TAG,
-    USER_TAG,
+    USER_TAG_START,
+    USER_TAG_END,
     ASSISTANT_TAG,
     HISTORY_TAG,
     TIPS_TAG,
@@ -185,18 +186,27 @@ class Turn:
         )
 
 
-def iter_recoder(recorder: Iterable[Record]):
-    for a, b, _ in recorder:
-        yield a.copy()
-        yield b.copy()
-
-
 class InputTag(Enum):
     SYSTEM = 0
     USER = 1
     ASSISTANT = 2
     HISTORY = 3
     TIPS = 4
+
+
+def iter_recoder(recorder: Iterable[Record]):
+    for a, b, _ in recorder:
+        yield a.copy()
+        yield b.copy()
+
+
+def multimodal_content(
+    nickname: str,
+    text: str,
+    images: Iterable[str],
+):
+    if images:
+        contents = [text]
 
 
 def format_message(tag: InputTag | str, content: str):
@@ -212,7 +222,7 @@ def format_message(tag: InputTag | str, content: str):
         case InputTag.TIPS:
             return TIPS_TAG.format(content)
         case str() as tag:
-            return USER_TAG.format(tag, content)
+            return f"{USER_TAG_START.format(tag)}{content}{USER_TAG_END}"
         case _:
             # raise ValueError("Invalid tag")
             return ""
@@ -311,8 +321,8 @@ class Session(Turn):
         self,
         tag: str | InputTag,
         content: str,
-        images: Iterable[str],
         timestamp: float,
+        images: Iterable[str] | None = None,
     ):
         timeout = timestamp - self.memory_timeout
         while self.image_recorder and (self.image_recorder[0][2] <= timeout):
@@ -356,7 +366,7 @@ class Session(Turn):
         return timestamp
 
     @property
-    def prompt_text(self):
+    def history_context(self):
         return "\n".join(format_message(tag, content) for tag, content, _ in self.message_history)
 
     def record_turn(self, turn_input: str | MultimodalContent, turn_output: str):

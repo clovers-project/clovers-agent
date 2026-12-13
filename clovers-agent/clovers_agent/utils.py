@@ -6,7 +6,7 @@ import contextlib
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-import httpx
+import httpx2 as httpx
 import chardet
 import puremagic
 from tenacity import RetryCallState, retry, retry_if_exception, stop_after_attempt, wait_random_exponential

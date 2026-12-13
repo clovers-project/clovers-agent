@@ -12,7 +12,6 @@ dependencies = [
     "clovers-client>=0.3.2",
     "clovers-apscheduler>=0.3.0",
     "pydantic>=2.13.4",
-    "httpx>=0.28.1",
     "puremagic>=2.2.0",
     "python-frontmatter>=1.1.0",
     "numpy>=2.4.4",
@@ -20,6 +19,7 @@ dependencies = [
     "sentence-transformers>=5.3.0",
     "chardet>=7.6.0",
     "tenacity>=9.2.1",
+    "httpx2>=2.18.1",
 ]
 
 [build-system]

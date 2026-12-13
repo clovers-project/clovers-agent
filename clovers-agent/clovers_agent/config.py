@@ -136,7 +136,8 @@ class ConstantConfig(BaseModel):
     # 用户嵌入系统提示词
     SYSTEM_TAG: str = "<system-reminder>\n{}\n</system-reminder>"
     # 用户名标签
-    USER_TAG: str = '<user name="{}">\n{}\n</user>'
+    USER_TAG_START: str = '<user name="{}">\n'
+    USER_TAG_END: str = "\n</user>"
     # 助手标签
     ASSISTANT_TAG: str = "<assistant>\n{}\n</assistant>"
     # 历史总结标签
