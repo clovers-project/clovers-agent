@@ -6,6 +6,7 @@ from pathlib import Path
 from itertools import count
 from collections import deque
 from enum import Enum
+from tortoise.functions import Max
 from .orm import DBManager, ImageRecord
 from .utils import load_jsonl, save_jsonl
 from .config import SESSION as SESSION_CONFIG
@@ -259,7 +260,6 @@ class Session(Turn):
         self.router_recorder: deque[Record] = deque(maxlen=router_size)
         self.memory_size = memory_size
         self.memory_timeout = memory_timeout
-        self.image_id = count()
         self.message_history: deque[tuple[str | InputTag, str, float]] = deque(maxlen=silence_size)
         self.silence_timeout = silence_timeout
         # 状态
@@ -271,6 +271,21 @@ class Session(Turn):
         self.idle_event.set()
         self.wakeup_context: WakeupContext | None = None
         self.current_output: str | None
+
+        async def opt():
+            return await ImageRecord.filter(session_id=self.session_id).annotate(m=Max("image_id")).first()
+
+        task = asyncio.create_task(self.db.run(opt))
+
+        def callback(task: asyncio.Task[ImageRecord | None]):
+            if record := task.result():
+                self.image_id = count(record.image_id + 1)
+            else:
+                self.image_id = count()
+
+        task.add_done_callback(callback)
+
+        self.db_tasks.append(task)
 
     def extend_messages(self):
         self.payload["messages"].extend(iter_recoder(self.recorder))
@@ -374,6 +389,7 @@ class Session(Turn):
             return await ImageRecord.filter(session_id=self.session_id).delete()
 
         self.db_tasks.append(asyncio.create_task(self.db.run(opt_delete)))
+        self.image_id = count()
         self.router_recorder.clear()
         self.decouple_count = 0
         self.recorder_file.unlink(missing_ok=True)

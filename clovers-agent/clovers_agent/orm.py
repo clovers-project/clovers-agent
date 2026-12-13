@@ -10,7 +10,7 @@ from tortoise.models import Model
 
 class ImageRecord(Model):
     session_id = fields.TextField(db_index=True)
-    image_id = fields.TextField(db_index=True)
+    image_id = fields.IntField(db_index=True)
     timestamp = fields.FloatField()
     url = fields.TextField()
     downloaded = fields.BooleanField(default=False)
