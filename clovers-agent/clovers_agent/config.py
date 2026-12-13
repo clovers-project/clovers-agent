@@ -39,6 +39,8 @@ class SessionConfig(BaseModel):
     """话题解藕器前文指数衰减系数"""
     router_size: int = 3
     """语义路由上下文长度"""
+    id_maxlen: int = 24
+    """会话 ID 最长长度"""
 
 
 class PromptsConfig(BaseModel):

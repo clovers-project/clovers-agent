@@ -7,9 +7,11 @@ from tortoise import fields
 from tortoise.context import TortoiseContext
 from tortoise.models import Model
 
+from .config import SESSION as SESSION_CONFIG
+
 
 class ImageRecord(Model):
-    session_id = fields.TextField(db_index=True)
+    session_id = fields.CharField(max_length=SESSION_CONFIG.id_maxlen, db_index=True)
     image_id = fields.IntField(db_index=True)
     timestamp = fields.FloatField()
     url = fields.TextField()
