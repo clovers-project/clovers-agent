@@ -16,7 +16,7 @@ from clovers.logger import logger
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from .api import OpenAIAPI, HybridOpenAIAPI
 from .core import cast_invoker, AgentTools, AgentSkills, Event, AgentTask
-from .orm import DBManager
+from .orm import DBManager, ImageRecord
 from .session import iter_recoder, Turn, Session, InputTag, SessionComplete, WakeupContext
 from .utils import deep_add, read_file, load_json, save_json, decode_bytes
 from .config import HybridOpenAIConfig, CONFIG, PROMPTS
@@ -884,17 +884,20 @@ async def load_tools(agent: CloversAgent, turn: Turn, event: Event, category: st
 
 @cast_invoker
 async def read_image_by_id(agent: CloversAgent, turn: Turn, event: Event, image_id: int):
-    image_recorder = agent.current_session(turn.session_id).image_recorder
-    record = next((x for x in image_recorder if x["image_id"] == image_id), None)
+    async def opt():
+        return await ImageRecord.filter(session_id=turn.session_id, image_id=image_id).first()
+
+    record = await agent.db.run(opt)
     if not record:
         return f"Error: [image:{image_id}] is missing."
-    if not record["downloaded"]:
-        image_url = await turn.api.download_url(record["url"])
+    if not record.downloaded:
+        image_url = await turn.api.download_url(record.url)
         if not image_url:
             return f"Error: [image:{image_id}] is missing."
-        record["downloaded"] = True
-        record["url"] = image_url
-    turn.pending_content.append({"type": "image_url", "image_url": {"url": record["url"]}})
+        record.downloaded = True
+        record.url = image_url
+        await agent.db.run(record.save)
+    turn.pending_content.append({"type": "image_url", "image_url": {"url": record.url}})
     return "OK"
 
 
