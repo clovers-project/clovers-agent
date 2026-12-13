@@ -304,6 +304,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 self.sentence_model,
                 self.db,
             )
+            session.db_tasks.append(asyncio.create_task(session.init()))
         return session
 
     async def invoke_tool(self, call_info: ToolCallInfo, turn: Turn, event: Event) -> ToolMessage:

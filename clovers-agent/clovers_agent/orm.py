@@ -35,7 +35,7 @@ class DBManager:
             "apps": {"models": {"models": [DBManager.__module__], "default_connection": "default"}},
         }
         async with self._lifecycle_lock:
-            if self._ctx is not None:
+            if hasattr(self, "_ctx"):
                 return
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             ctx = TortoiseContext()
@@ -51,6 +51,8 @@ class DBManager:
     async def close(self) -> None:
         """等待调用方结束数据库操作后关闭连接。可重复调用。"""
         async with self._lifecycle_lock:
+            if not hasattr(self, "_ctx"):
+                return
             await self._ctx.close_connections()
             del self._ctx
 

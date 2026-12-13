@@ -6,7 +6,6 @@ from pathlib import Path
 from itertools import count
 from collections import deque
 from enum import Enum
-from tortoise.functions import Max
 from .orm import DBManager, ImageRecord
 from .utils import load_jsonl, save_jsonl
 from .config import SESSION as SESSION_CONFIG
@@ -272,20 +271,14 @@ class Session(Turn):
         self.wakeup_context: WakeupContext | None = None
         self.current_output: str | None
 
+    async def init(self):
         async def opt():
-            return await ImageRecord.filter(session_id=self.session_id).annotate(m=Max("image_id")).first()
+            return await ImageRecord.filter(session_id=self.session_id).order_by("-image_id").first()
 
-        task = asyncio.create_task(self.db.run(opt))
-
-        def callback(task: asyncio.Task[ImageRecord | None]):
-            if record := task.result():
-                self.image_id = count(record.image_id + 1)
-            else:
-                self.image_id = count()
-
-        task.add_done_callback(callback)
-
-        self.db_tasks.append(task)
+        if record := await self.db.run(opt):
+            self.image_id = count(record.image_id + 1)
+        else:
+            self.image_id = count()
 
     def extend_messages(self):
         self.payload["messages"].extend(iter_recoder(self.recorder))
