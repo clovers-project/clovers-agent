@@ -20,6 +20,8 @@ from .session import iter_recoder, Turn, Session, InputTag, SessionComplete, Wak
 from .utils import deep_add, read_file, load_json, save_json, decode_bytes
 from .config import HybridOpenAIConfig, CONFIG, PROMPTS
 from .constants import (
+    USER_TAG_START,
+    USER_TAG_END,
     TOOLCALL_PROMPT,
     ON_CHAT,
     ON_CHAT_DESC,
@@ -475,44 +477,6 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             logger.warning("[%s][ROUTER] session %s failed: %s: %s", self.name, session.session_id, type(e).__name__, e)
         return intro
 
-    async def _call_aside(self, session: Session, event: Event, content: str, current_output: str | None):
-        """处理主任务执行期间的旁路交互。
-
-        基于当前轮次的执行上下文创建独立轮次，并使用旁路提示词处理输入。
-        模型请求注入提示词时执行对应工具，否则返回模型的文本回复。
-        会话没有正在进行的执行任务时不执行处理。
-
-        Args:
-            session (Session): 当前会话。
-            event (Event): 当前事件。
-            content (str): 旁路交互的输入内容。
-            current_output (str): 主任务当前已产生的回复。
-
-        Returns:
-            str | None: 模型的文本回复；没有文本回复或未执行处理时返回 None。
-        """
-        if session.cursor is None:
-            return
-        turn = session.create_turn()
-        turn.create_payload(session.api, self.base_prompt)
-        if session.cursor > 0:
-            turn.payload["messages"].extend(session.payload["messages"][: session.cursor - 1])
-        turn.payload["tools"] = [INJECT_PROMPT_INFO]
-        turn.input_text(content)
-        turn.unit_prompts.append(self.aside_prompt.format(current_output))
-        turn.activate()
-        try:
-            message = await turn.call_api()
-            if tool_calls := message.get("tool_calls"):
-                await self.invoke_tool(tool_calls[0], turn, event)
-                reply = None
-            else:
-                reply = assistant_content(message)
-            logger.info("[%s][ASIDE]", self.name)
-            return reply
-        except Exception as e:
-            logger.warning("[%s][ASIDE] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
-
     async def _compact_context(self, session: Session, event: Event):
         """压缩上下文
 
@@ -562,26 +526,63 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 session.current_output = reply
                 self.send(reply, event)
         if reply:
-            current_input[-1] = {"type": "text", "text": session.history_context}
+            current_input[-1] = {"type": "text", "text": session.history_content}
             session.record_turn(current_input, reply)
         return reply
 
     async def _handle_aside(self, session: Session, event: Event, message: str, timestamp: float):
+        """处理主任务执行期间的旁路交互。
+
+        基于当前轮次的执行上下文创建独立轮次，并使用旁路提示词处理输入。
+        模型请求注入提示词时执行对应工具，否则返回模型的文本回复。
+        会话没有正在进行的执行任务时不执行处理。
+
+        Args:
+            session (Session): 当前会话。
+            event (Event): 当前事件。
+            message (str): 当前输入内容。
+            timestamp (str): 当前输入对应时间戳。
+
+        Returns:
+            str | None: 模型的文本回复；没有文本回复或未执行处理时返回 None。
+        """
         if session.aside_lock.locked() or session.idle_event.is_set():
             session.record_history(event.nickname, message, timestamp, event.image_list)
             return
         async with session.aside_lock:
-            context = session.history_context
-            aside_reply = await self._call_aside(session, event, context, session.current_output)
-            session.record_history(event.nickname, message, timestamp, event.image_list)
-            if aside_reply:
-                self.send(aside_reply, event)
-                session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
+            if session.cursor is None:
+                return
+            api = self.api("aside")
+            turn = session.create_turn()
+            turn.create_payload(api, self.base_prompt)
+            if session.cursor > 0:
+                turn.payload["messages"].extend(session.payload["messages"][: session.cursor - 1])
+            turn.input_text(session.history_content + "\n")
+            turn.input_text(USER_TAG_START.format(event.nickname))
+            turn.input_text(message)
+            if image_list := event.image_list:
+                images = await asyncio.gather(*(map(api.download_url, image_list)))
+                turn.input_image(image for image in images if image)
+            turn.input_text(USER_TAG_END)
+            turn.payload["tools"] = [INJECT_PROMPT_INFO]
+            turn.unit_prompts.append(self.aside_prompt.format(session.current_output))
+            turn.activate()
+            try:
+                assistant_message = await turn.call_api()
+                if tool_calls := assistant_message.get("tool_calls"):
+                    await self.invoke_tool(tool_calls[0], turn, event)
+                elif aside_reply := assistant_content(assistant_message):
+                    self.send(aside_reply, event)
+                    session.record_history(event.nickname, message, timestamp, image_list)
+                    session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
+                logger.info("[%s][ASIDE]", self.name)
+            except Exception as e:
+                logger.warning("[%s][ASIDE] session %s failed: %s: %s", self.name, turn.session_id, type(e).__name__, e)
 
     async def _handle_primary(self, session: Session, event: Event, message: str, timestamp: float):
         async with session.execute_lock:
             compact_task = None
-            prompt_text = session.history_context
+            prompt_text = session.history_content
             if session.should_summarize(message, timestamp):
                 compact_task = asyncio.create_task(self._compact_context(session, event))
             intro = await self._route(prompt_text, session, event)
@@ -607,7 +608,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             session.unit_prompts.append(f"Now:{self.today} {datetime.fromtimestamp(timestamp).strftime("%I:%M %p")}")
             if compact_task:
                 await compact_task
-            session.input_text(session.history_context)
+            session.input_text(session.history_content)
             session.extend_messages()
             await self._execute_session(session, event, timestamp)
 
@@ -689,7 +690,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         else:
             return False
         async with session.execute_lock, session.aside_lock:
-            content = session.history_context
+            content = session.history_content
             if not await decision(session, content):
                 return False
             turn = session.create_turn()
@@ -766,7 +767,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 session.unit_prompts.append(WAKEUP_TIP)
                 session.unit_prompts.extend("\n---\n".join(task.result() or "None" for task in tasks))
                 session.payload["messages"].extend(iter_recoder(reversed(tuple(x for x in reversed(recorder) if x[2] > action_time))))
-                session.input_text(session.history_context)
+                session.input_text(session.history_content)
                 await self._execute_session(session, event, time.time())
         except SessionComplete as e:
             if reply := e.data:

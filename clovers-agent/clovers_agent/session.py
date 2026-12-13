@@ -200,15 +200,6 @@ def iter_recoder(recorder: Iterable[Record]):
         yield b.copy()
 
 
-def multimodal_content(
-    nickname: str,
-    text: str,
-    images: Iterable[str],
-):
-    if images:
-        contents = [text]
-
-
 def format_message(tag: InputTag | str, content: str):
     match tag:
         case InputTag.SYSTEM:
@@ -366,7 +357,7 @@ class Session(Turn):
         return timestamp
 
     @property
-    def history_context(self):
+    def history_content(self):
         return "\n".join(format_message(tag, content) for tag, content, _ in self.message_history)
 
     def record_turn(self, turn_input: str | MultimodalContent, turn_output: str):
