@@ -20,6 +20,7 @@ dependencies = [
     "chardet>=7.6.0",
     "tenacity>=9.2.1",
     "httpx2>=2.18.1",
+    "tortoise-orm>=1.1.9",
 ]
 
 [build-system]

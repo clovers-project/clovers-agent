@@ -16,6 +16,7 @@ from clovers.logger import logger
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from .api import OpenAIAPI, HybridOpenAIAPI
 from .core import cast_invoker, AgentTools, AgentSkills, Event, AgentTask
+from .orm import DBManager
 from .session import iter_recoder, Turn, Session, InputTag, SessionComplete, WakeupContext
 from .utils import deep_add, read_file, load_json, save_json, decode_bytes
 from .config import HybridOpenAIConfig, CONFIG, PROMPTS
@@ -122,6 +123,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         self.usage_dir = path / "usages"
         self.session_dir = path / "sessions"
         self.prompts_dir = path / "prompts"
+        self.db = DBManager(self.session_dir / "db.sqlite3")
         # 状态
         self.today = datetime.now().strftime("%Y-%m-%d")
         self.sessions: dict[str, Session] = {}
@@ -138,7 +140,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         self.register(LOAD_TOOLS, LOAD_TOOLS_DESC, {"category": self._category_schema}, INTRINSIC_CATEGORY)(load_tools)
         self.tool_invoker[EXECUTE_SCRIPT] = execute_script
         self.tool_invoker[READ_REFERENCE] = read_reference
-        self.category_decorator(READ_IMAGE_BY_ID_INFO, BUILTIN_CATEGORY)(read_image_by_id)
+        self.category_decorator(READ_IMAGE_BY_ID_INFO, INTRINSIC_CATEGORY)(read_image_by_id)
         self.category_decorator(INJECT_PROMPT_INFO, BUILTIN_CATEGORY)(inject_prompt)
         self.category_decorator(COMPACT_CONTEXT_INFO, BUILTIN_CATEGORY)(compact_context)
         self.scheduler.add_job(self._daily_task, trigger="cron", hour=2, misfire_grace_time=3600)
@@ -163,7 +165,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
 
     async def startup(self):
         """执行 Agent 的启动初始化。"""
-
+        await self.db.open()
         from .embedding import SentenceTransformer
 
         self.sentence_model = SentenceTransformer(CONFIG.sentence_model, cache_folder=CONFIG.sentence_model_cache)
@@ -184,6 +186,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
 
     async def shutdown(self):
         """执行 Agent 的关闭清理。"""
+        await self.db.close()
         for task in self._startup_tasks:
             task.cancel()
         shutdown_tasks = [*self._startup_tasks]
@@ -295,7 +298,12 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         if session_id in self.sessions:
             session = self.sessions[session_id]
         else:
-            session = self.sessions[session_id] = Session(session_id, self.session_dir / session_id, self.sentence_model)
+            session = self.sessions[session_id] = Session(
+                session_id,
+                self.session_dir / session_id,
+                self.sentence_model,
+                self.db,
+            )
         return session
 
     async def invoke_tool(self, call_info: ToolCallInfo, turn: Turn, event: Event) -> ToolMessage:
@@ -772,6 +780,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             event (Event): 当前事件。
         """
         session = self.current_session(self.session_id(event))
+        if db_tasks := session.db_tasks:
+            await asyncio.gather(*db_tasks, return_exceptions=True)
+            db_tasks.clear()
         if "nicknames" not in session.extra:
             session.extra["nicknames"] = {}
         nicknames = cast(dict[str, str], session.extra["nicknames"])
