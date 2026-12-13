@@ -9,12 +9,16 @@ from enum import Enum
 from .utils import load_jsonl, save_jsonl
 from .config import SESSION as SESSION_CONFIG
 from .constants import (
-    SYSTEM_TAG,
+    SYSTEM_TAG_START,
+    SYSTEM_TAG_END,
     USER_TAG_START,
     USER_TAG_END,
-    ASSISTANT_TAG,
-    HISTORY_TAG,
-    TIPS_TAG,
+    ASSISTANT_TAG_START,
+    ASSISTANT_TAG_END,
+    HISTORY_TAG_START,
+    HISTORY_TAG_END,
+    TIPS_TAG_START,
+    TIPS_TAG_END,
     IMAGE_TAG,
     READ_IMAGE_BY_ID_INFO,
     EXECUTE_SCRIPT,
@@ -86,7 +90,7 @@ class Turn:
         self.pending_content = []
         self.cursor = len(self.payload["messages"])
         if self.unit_prompts:
-            unit_prompt = SYSTEM_TAG.format("\n".join(x for x in self.unit_prompts if x)) + "\n"
+            unit_prompt = f"{SYSTEM_TAG_START}{"\n".join(x for x in self.unit_prompts if x)}{SYSTEM_TAG_END}\n"
             self.current_input.insert(0, {"type": "text", "text": unit_prompt})
         self.payload["messages"].append({"role": "user", "content": self.current_input})
 
@@ -207,11 +211,11 @@ def format_message(tag: InputTag | str, content: str):
         case InputTag.USER:
             raise ValueError("User tag is not allowed")
         case InputTag.ASSISTANT:
-            return ASSISTANT_TAG.format(content)
+            return f"{ASSISTANT_TAG_START}{content}{ASSISTANT_TAG_END}"
         case InputTag.HISTORY:
-            return HISTORY_TAG.format(content)
+            return f"{HISTORY_TAG_START}{content}{HISTORY_TAG_END}"
         case InputTag.TIPS:
-            return TIPS_TAG.format(content)
+            return f"{TIPS_TAG_START}{content}{TIPS_TAG_END}"
         case str() as tag:
             return f"{USER_TAG_START.format(tag)}{content}{USER_TAG_END}"
         case _:
@@ -358,7 +362,7 @@ class Session(Turn):
 
     @property
     def history_content(self):
-        return "\n".join(format_message(tag, content) for tag, content, _ in self.message_history)
+        return "\n".join(format_message(tag, content) for tag, content, _ in self.message_history) + "\n"
 
     def record_turn(self, turn_input: str | MultimodalContent, turn_output: str):
         timestamp = self.last_active_time

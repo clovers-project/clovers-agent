@@ -134,16 +134,23 @@ Output exactly YES or NO.
 
 class ConstantConfig(BaseModel):
     # 用户嵌入系统提示词
-    SYSTEM_TAG: str = "<system-reminder>\n{}\n</system-reminder>"
+    SYSTEM_TAG_START: str = "<system-reminder>\n"
+    SYSTEM_TAG_END: str = "\n</system-reminder>"
     # 用户名标签
     USER_TAG_START: str = '<user name="{}">\n'
     USER_TAG_END: str = "\n</user>"
     # 助手标签
-    ASSISTANT_TAG: str = "<assistant>\n{}\n</assistant>"
+    ASSISTANT_TAG_START: str = "<assistant>\n"
+    ASSISTANT_TAG_END: str = "\n</assistant>"
     # 历史总结标签
-    HISTORY_TAG: str = "<history-summary>\n{}\n</history-summary>"
+    HISTORY_TAG_START: str = "<history-summary>\n"
+    HISTORY_TAG_END: str = "\n</history-summary>"
     # 提示消息
-    TIPS_TAG: str = "<tips>\n{}\n</tips>"
+    TIPS_TAG_START: str = "<tips>\n"
+    TIPS_TAG_END: str = "\n</tips>"
+    # 引用消息
+    QUOTE_TAG_START: str = "<quote>\n"
+    QUOTE_TAG_END: str = "\n</quote>"
     # 调用工具提示词
     TOOLCALL_PROMPT: str = "You must call the `{}` tool now. Output only the tool call."
     # 内置工具

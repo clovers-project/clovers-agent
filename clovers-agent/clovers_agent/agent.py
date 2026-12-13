@@ -557,7 +557,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             turn.create_payload(api, self.base_prompt)
             if session.cursor > 0:
                 turn.payload["messages"].extend(session.payload["messages"][: session.cursor - 1])
-            turn.input_text(session.history_content + "\n")
+            turn.input_text(session.history_content)
             turn.input_text(USER_TAG_START.format(event.nickname))
             turn.input_text(message)
             if image_list := event.image_list:
@@ -588,6 +588,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             intro = await self._route(prompt_text, session, event)
             session.extend_tools(self.select_tools(INTRINSIC_CATEGORY))
             session.extend_tools(self.select_tools(intro))
+            session.input_text(session.history_content)
             if (call := event.call("flat_context")) and (flat_context := await call):
                 session.input_text("<quote>\n")
                 for unit in flat_context:
@@ -596,9 +597,12 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                     if unit["images"]:
                         session.input_image(unit["images"])
                 session.input_text("\n</quote>")
+            session.input_text(USER_TAG_START.format(event.nickname))
+            session.input_text(message)
             if image_list := event.image_list:
-                images = await asyncio.gather(*(map(self.api("").download_url, image_list)))
+                images = await asyncio.gather(*(map(session.api.download_url, image_list)))
                 session.input_image(image for image in images if image)
+            session.input_text(USER_TAG_END)
             try:
                 await self._activate_intro(intro, session, event)
             except Exception as e:
@@ -608,7 +612,6 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             session.unit_prompts.append(f"Now:{self.today} {datetime.fromtimestamp(timestamp).strftime("%I:%M %p")}")
             if compact_task:
                 await compact_task
-            session.input_text(session.history_content)
             session.extend_messages()
             await self._execute_session(session, event, timestamp)
 
