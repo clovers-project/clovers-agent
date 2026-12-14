@@ -223,6 +223,9 @@ def format_message(tag: InputTag | str, content: str):
             return ""
 
 
+type MessageHistory = tuple[str | InputTag, str, float]
+
+
 class Session(Turn):
     def __init__(
         self,
@@ -259,7 +262,7 @@ class Session(Turn):
         self.router_recorder: deque[Record] = deque(maxlen=router_size)
         self.memory_size = memory_size
         self.memory_timeout = memory_timeout
-        self.message_history: deque[tuple[str | InputTag, str, float]] = deque(maxlen=silence_size)
+        self.message_history: deque[MessageHistory] = deque(maxlen=silence_size)
         self.silence_timeout = silence_timeout
         # 状态
         self.db_tasks: list[asyncio.Task] = []
@@ -270,6 +273,7 @@ class Session(Turn):
         self.idle_event.set()
         self.wakeup_context: WakeupContext | None = None
         self.current_output: str | None
+        self.after_history: list[MessageHistory] = []
 
     async def init(self):
         async def opt():
@@ -351,8 +355,8 @@ class Session(Turn):
                         downloaded=downloaded,
                     )
                 )
-                contents.append(IMAGE_TAG.format(image_id=image_id))
-            content = " ".join(contents)
+                contents.append(" " + IMAGE_TAG.format(image_id=image_id))
+            content = "".join(contents)
 
             async def opt_insert():
                 await ImageRecord.bulk_create(image_records, batch_size=10)
@@ -360,6 +364,9 @@ class Session(Turn):
             self.db_tasks.append(asyncio.create_task(self.db.run(opt_insert)))
 
         self.message_history.append((tag, content, timestamp))
+        if self.after_history:
+            self.message_history.extend(self.after_history)
+            self.after_history.clear()
 
     def should_summarize(self, message: str, timestamp: float):
         if not self.recorder:
@@ -408,7 +415,7 @@ class Session(Turn):
                 case "image_url":
                     url = seg["image_url"]["url"]
                     image_id = next(self.image_id)
-                    contents.append(f"[image:{image_id}]")
+                    contents.append(" " + IMAGE_TAG.format(image_id=image_id))
                     image_records.append(
                         ImageRecord(
                             session_id=self.session_id,
@@ -425,7 +432,11 @@ class Session(Turn):
 
             self.db_tasks.append(asyncio.create_task(self.db.run(opt_insert)))
 
-        record: Record = ({"role": "user", "content": " ".join(contents)}, {"role": "assistant", "content": turn_output}, timestamp)
+        if self.after_history:
+            contents.append("\n")
+            contents.append("\n".join(format_message(tag, content) for tag, content, _ in self.after_history))
+            self.after_history.clear()
+        record: Record = ({"role": "user", "content": "".join(contents)}, {"role": "assistant", "content": turn_output}, timestamp)
         self.router_recorder.append(record)
         self.recorder.append(record)
         self.decouple_count += len(record[0]["content"]) + len(record[1]["content"])

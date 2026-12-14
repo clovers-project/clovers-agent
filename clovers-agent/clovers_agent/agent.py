@@ -606,8 +606,8 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                     await self.invoke_tool(tool_calls[0], turn, event)
                 elif aside_reply := assistant_content(assistant_message):
                     self.send(aside_reply, event)
+                    session.after_history.append((InputTag.ASSISTANT, aside_reply, timestamp))
                     session.record_history(event.nickname, message, timestamp, image_list, True)
-                    session.record_history(InputTag.ASSISTANT, aside_reply, timestamp)
                 logger.info("[%s][%s][ASIDE]", self.name, session.session_id)
             except Exception as e:
                 logger.warning("[%s][%s][ASIDE FAILED] %s: %s", self.name, session.session_id, type(e).__name__, e)
