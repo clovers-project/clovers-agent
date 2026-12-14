@@ -89,10 +89,11 @@ class Turn:
     def activate(self):
         self.pending_content = []
         self.cursor = len(self.payload["messages"])
+        current_input = self.current_input.copy()
         if self.unit_prompts:
             unit_prompt = f"{SYSTEM_TAG_START}{"\n".join(x for x in self.unit_prompts if x)}{SYSTEM_TAG_END}\n"
-            self.current_input.insert(0, {"type": "text", "text": unit_prompt})
-        self.payload["messages"].append({"role": "user", "content": self.current_input})
+            current_input.insert(0, {"type": "text", "text": unit_prompt})
+        self.payload["messages"].append({"role": "user", "content": current_input})
 
     def complete_session(self, message: str | None = None) -> Never:
         self.deactivate()
@@ -102,7 +103,6 @@ class Turn:
         # 按注入顺序删除
         if self.unit_prompts:
             self.unit_prompts.clear()
-            del self.current_input[0]
         self.current_input = []
         self.api = None  # type: ignore
         self.payload = None  # type: ignore

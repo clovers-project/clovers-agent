@@ -550,7 +550,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         Returns:
             str | None: 本轮最后一条回复；没有回复时返回 None。
         """
-        current_input = session.current_input.copy()
+        current_input = session.current_input
         session.last_active_time = timestamp
         session.current_output = reply = None
         async for reply in self.iter_replies(session, event):
@@ -638,8 +638,8 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 images = None
             if compact_task:
                 await compact_task
-                session.input_text(session.history_content + "\n")
-            else:
+                history_content = session.history_content
+            if history_content:
                 session.input_text(history_content + "\n")
             if quote:
                 session.input_text(QUOTE_TAG_START)
@@ -763,7 +763,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 images = await asyncio.gather(*(map(api.download_url, image_list)))
                 turn.input_image(image for image in images if image)
             turn.input_text(USER_TAG_END)
-            current_input = turn.current_input.copy()
+            current_input = turn.current_input
             turn.activate()
             try:
                 reply = assistant_content(await turn.call_api())
