@@ -402,7 +402,7 @@ class Session(Turn):
 
     @property
     def history_content(self):
-        return "\n".join(format_message(tag, content) for tag, content, _ in self.message_history) + "\n"
+        return "\n".join(format_message(tag, content) for tag, content, _ in self.message_history)
 
     def record_turn(self, turn_input: MultimodalContent, turn_output: str):
         timestamp = self.last_active_time

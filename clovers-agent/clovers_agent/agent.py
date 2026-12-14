@@ -225,7 +225,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         """
         return self.usage_dir / f"{self.today}.json"
 
-    def update_usage(self, usage_counter: dict):
+    def update_usage(self, session: Session):
         """合并并持久化 Token 用量统计。
 
         将传入的用量计数器累加到 Agent 的总计数器中，
@@ -235,12 +235,13 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         Args:
             usage_counter (dict): 待合并的用量统计。
         """
+        usage_counter = session.usage_counter
         if not usage_counter:
             return
         deep_add(self.usage_counter, usage_counter)
         usage = {k: v.get("total_tokens") for k, v in usage_counter.items()}
         usage_counter.clear()
-        logger.info("[%s][USAGE] %s", self.name, usage)
+        logger.info("[%s][%s][USAGE] %s", self.name, session.session_id, usage)
         save_json(self.usage_file, self.usage_counter)
 
     def create_api(self, config: HybridOpenAIConfig):
@@ -589,7 +590,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             turn.create_payload(api, self.base_prompt)
             if session.cursor > 0:
                 turn.payload["messages"].extend(session.payload["messages"][: session.cursor - 1])
-            turn.input_text(session.history_content)
+            turn.input_text(session.history_content + "\n")
             turn.input_text(USER_TAG_START.format(event.nickname))
             turn.input_text(message)
             if image_list := event.image_list:
@@ -619,7 +620,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 compact_task = asyncio.create_task(self._compact_context(session, event))
             nick_tag = USER_TAG_START.format(event.nickname)
             history_content = session.history_content
-            intro = await self._route(f"{history_content}{nick_tag}{message}{USER_TAG_END}", session, event)
+            intro = await self._route(f"{history_content}\n{nick_tag}{message}{USER_TAG_END}", session, event)
             session.extend_tools(self.select_tools(INTRINSIC_CATEGORY))
             session.extend_tools(self.select_tools(intro))
             try:
@@ -637,9 +638,9 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 images = None
             if compact_task:
                 await compact_task
-                session.input_text(session.history_content)
+                session.input_text(session.history_content + "\n")
             else:
-                session.input_text(history_content)
+                session.input_text(history_content + "\n")
             if quote:
                 session.input_text(QUOTE_TAG_START)
                 for unit in qoute_content:
@@ -650,7 +651,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                         session.input_image(iamge)
                     else:
                         session.input_text(unit)
-                session.input_text(QUOTE_TAG_END)
+                session.input_text(QUOTE_TAG_END + "\n")
             session.input_text(nick_tag)
             session.input_text(message)
             if images:
@@ -748,14 +749,14 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         async with session.execute_lock, session.aside_lock:
             nick_tag = USER_TAG_START.format(event.nickname)
             history_content = session.history_content
-            if not await decision(session, f"{history_content}{nick_tag}{message}{USER_TAG_END}"):
+            if not await decision(session, f"{history_content}\n{nick_tag}{message}{USER_TAG_END}"):
                 session.record_history(event.nickname, message, timestamp, event.image_list)
                 return
             api = self.api("ambient")
             turn = session.create_turn()
             turn.create_payload(api, self.chat_prompt)
             turn.payload["messages"].extend(session.messages)
-            turn.input_text(history_content)
+            turn.input_text(history_content + "\n")
             turn.input_text(nick_tag)
             turn.input_text(message)
             if image_list := event.image_list:
@@ -800,7 +801,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             await self._handle_mention(session, event, message, timestamp)
         else:
             await self._handle_ambient(session, event, message, timestamp)
-        self.update_usage(session.usage_counter)
+        self.update_usage(session)
 
     async def _run_wakeup(self, session: Session, event: Event, action_time: float):
         """执行唤醒
@@ -841,7 +842,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         except SessionComplete as e:
             if reply := e.data:
                 self.send(reply, event)
-        self.update_usage(session.usage_counter)
+        self.update_usage(session)
 
     def submit_turn_for_wakeup(self, turn: Turn, event: Event):
         """提交一轮唤醒调用链。
