@@ -257,6 +257,7 @@ class Session(Turn):
             self.recorder = cast(list[Record], recorder)
             self.decouple_count = sum(len(m["content"]) for m in iter_recoder(self.recorder))
         else:
+            self.recorder_file.unlink(missing_ok=True)
             self.recorder = cast(list[Record], [])
             self.decouple_count = 0
         self.router_recorder: deque[Record] = deque(maxlen=router_size)
