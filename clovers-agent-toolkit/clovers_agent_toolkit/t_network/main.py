@@ -1,5 +1,5 @@
 import json
-import httpx
+import httpx2 as httpx
 import trafilatura
 from clovers_agent import CloversAgent, Turn, Event
 from clovers_agent.constants import INTRINSIC_CATEGORY
