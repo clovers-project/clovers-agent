@@ -79,6 +79,12 @@ async def extract_quote(event: Event):
     return qoute_content, qoute_images
 
 
+def time_context(current_timestamp: float, last_timestamp: float):
+    yield f"Current time: {datetime.fromtimestamp(current_timestamp).strftime("%b %d, %Y (%a) %I:%M %p")}"
+    if last_timestamp > 0:
+        yield f"Previous assistant reply time: {datetime.fromtimestamp(last_timestamp).strftime('%b %d, %Y (%a) %I:%M %p')}"
+
+
 class ToolCallError(TypedDict):
     name: str
     args: dict
@@ -659,7 +665,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
             session.input_text(USER_TAG_END)
             if "extra_context" in event.properties:
                 session.unit_prompts.extend(event.extra_context)
-            session.unit_prompts.append(f"Now:{datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %I:%M %p")}")
+            session.unit_prompts.extend(time_context(timestamp, session.last_active_time))
             if compact_task:
                 await compact_task
             session.extend_messages()
@@ -735,6 +741,8 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
         if event.at:
             session.record_history(event.nickname, message, timestamp, event.image_list)
             return
+        if not message and not event.image_list:
+            return
         if session.execute_lock.locked() or session.aside_lock.locked():
             session.record_history(event.nickname, message, timestamp, event.image_list)
             return
@@ -764,6 +772,7 @@ class CloversAgent(AgentSkills, ModuleLoader[AgentTools]):
                 turn.input_image(image for image in images if image)
             turn.input_text(USER_TAG_END)
             current_input = turn.current_input
+            turn.unit_prompts.extend(time_context(timestamp, session.last_active_time))
             turn.activate()
             try:
                 reply = assistant_content(await turn.call_api())
